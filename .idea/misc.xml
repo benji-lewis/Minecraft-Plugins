@@ -5,11 +5,18 @@
     <option name="originalFiles">
       <list>
         <option value="$PROJECT_DIR$/debt-collector/pom.xml" />
+<<<<<<< Updated upstream
         <option value="$PROJECT_DIR$/asbestos-hazard/pom.xml" />
       </list>
     </option>
   </component>
   <component name="ProjectRootManager" version="2">
+=======
+      </list>
+    </option>
+  </component>
+  <component name="ProjectRootManager" version="2" languageLevel="JDK_25" project-jdk-name="25" project-jdk-type="JavaSDK">
+>>>>>>> Stashed changes
     <output url="file://$PROJECT_DIR$/out" />
   </component>
 </project>
