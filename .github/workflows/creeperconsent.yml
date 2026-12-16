@@ -35,7 +35,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: test-creeperconsent
     if: github.event_name == 'pull_request'
-    environment: testing
+    environment: Testing Server
     env:
       PLUGIN_VERSION: 1.1.${{ github.run_number }}
     steps:
