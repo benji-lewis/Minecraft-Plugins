@@ -18,7 +18,12 @@ import uk.co.xfour.transport.modules.TrainsModule;
  */
 public final class TransportPlugin extends JavaPlugin {
     private final List<Module> modules = new ArrayList<>();
+    private TransportRecipeRegistry recipeRegistry;
+    private TransportListener listener;
 
+    /**
+     * Loads configuration, registers recipes, listeners and commands, then starts every module.
+     */
     @Override
     public void onEnable() {
         saveDefaultConfig();
@@ -26,8 +31,10 @@ public final class TransportPlugin extends JavaPlugin {
 
         boolean spaceTravelAvailable = Bukkit.getPluginManager().isPluginEnabled("SpaceTravel");
         TransportItemFactory itemFactory = new TransportItemFactory(this);
-        new TransportRecipeRegistry(this, itemFactory).registerRecipes();
-        getServer().getPluginManager().registerEvents(new TransportListener(this, itemFactory), this);
+        recipeRegistry = new TransportRecipeRegistry(this, itemFactory);
+        recipeRegistry.registerRecipes();
+        listener = new TransportListener(this, itemFactory);
+        getServer().getPluginManager().registerEvents(listener, this);
 
         modules.add(new TrainsModule(this));
         modules.add(new PlanesModule(this));
@@ -45,14 +52,28 @@ public final class TransportPlugin extends JavaPlugin {
         for (Module module : modules) {
             module.start();
         }
+        // Pick up vehicles that were loaded before this plugin was enabled.
+        listener.resumeLoadedVehicles();
 
         logger.info("Transport modules initialised.");
     }
 
+    /**
+     * Stops every module, cancels vehicle tasks and removes the recipes registered by this plugin.
+     */
     @Override
     public void onDisable() {
         for (Module module : modules) {
             module.stop();
+        }
+        modules.clear();
+        if (listener != null) {
+            listener.shutdown();
+            listener = null;
+        }
+        if (recipeRegistry != null) {
+            recipeRegistry.unregisterRecipes();
+            recipeRegistry = null;
         }
         getLogger().info("Transport modules stopped.");
     }

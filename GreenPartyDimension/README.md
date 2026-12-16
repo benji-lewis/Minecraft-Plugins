@@ -4,7 +4,7 @@
 > 
 > *Certified 100% renewable (it's not, it runs on Java)*
 
-A Paper 1.21.1 plugin that adds **The Verdant Utopia** — a custom dimension themed around the UK Green Party in an absurdly over-the-top fashion. Coal is banned. Composters are sacred. Six councillors will talk at you relentlessly. You will love it.
+A Paper 1.21.1 plugin that adds **The Verdant Utopia** — a custom dimension themed around the UK Green Party in an absurdly over-the-top fashion. Coal is banned. Composters are sacred. Thirteen councillors will talk at you relentlessly. You will love it.
 
 Compatible with **Geyser** for cross-platform (Java + Bedrock) play. Because the environment belongs to everyone.
 
@@ -19,8 +19,11 @@ Compatible with **Geyser** for cross-platform (Java + Bedrock) play. Because the
 
 2. **Install the plugin:**
    ```
-   cp GreenPartyDimension-1.0.0.jar plugins/
+   cp GreenPartyDimension-<version>.jar plugins/GreenPartyDimension.jar
    ```
+
+   Keep exactly one GreenPartyDimension jar in `plugins/` (CI deploys to the fixed name
+   `GreenPartyDimension.jar`; remove any older, differently named copy).
 
 3. **Start/restart your server.**
 
@@ -63,7 +66,7 @@ A flat, overwhelmingly green dimension with:
 
 ### 🏛️ The Green Council
 
-Six NPC councillors spawn near the world spawn. Right-click them to receive wisdom:
+Thirteen NPC councillors spawn around the world spawn (a few close by, the rest spread across the dimension). Right-click them to receive wisdom:
 
 | Councillor | Role | Specialty |
 |---|---|---|
@@ -108,6 +111,26 @@ Right-click again to return.
 
 ---
 
+## 🔑 Permissions
+
+| Permission | Default | Grants |
+|---|---|---|
+| `greenparty.use` | everyone | General features, `/routine` |
+| `greenparty.teleport` | everyone | `/greenparty teleport`; also portals when `portal.require-permission: true` |
+| `greenparty.leaderboard` | everyone | `/leaderboard` |
+| `greenparty.cosmetics` | everyone | `/cosmetics` |
+| `greenparty.structure` | everyone | `/structure list` and `info` |
+| `greenparty.progress` | everyone | `/progress` |
+| `greenparty.council` | nobody | Raising motions with `/motion start` |
+| `greenparty.credits.give` | op | `/greencredit give` |
+| `greenparty.violations.check` | op | `/violations <player>` |
+| `greenparty.structure.rebuild` | op | `/structure rebuild`, `rebuild-all` |
+| `greenparty.admin` | op | Everything above plus all admin sub-commands |
+
+Conscripted players (`kidnap-targets`) cannot leave through `/greenparty leave` or through a Green Portal until an admin runs `/greenparty release <player>`.
+
+---
+
 ## ⚙️ Configuration
 
 Edit `plugins/GreenPartyDimension/config.yml` to customise:
@@ -115,6 +138,11 @@ Edit `plugins/GreenPartyDimension/config.yml` to customise:
 - Quest objectives and rewards
 - Messages (all appropriately preachy by default)
 - Dimension settings
+- `portal.enabled` / `portal.require-permission` — switch Green Portals off or restrict them to `greenparty.teleport`
+- `debates.enabled`, `npc-schedule.enabled`, `npc-schedule.movement-speed`, `npc-schedule.update-interval-ticks`
+- `leaderboard.top-count`, `leaderboard.sync-interval-ticks`, `quest-chains.chain-completion-bonus`, `heckler.cooldown-ms`
+
+`routines.yml` (scripted councillor routines) is copied to the plugin folder on first start and is never overwritten; NPC names in it must match the councillor names exactly (without colour codes).
 
 ---
 
@@ -149,9 +177,26 @@ Bedrock players can use `/greenparty teleport` from day one.
 ## 🐛 Known Issues / Notes
 
 - The world uses a **flat custom generator** — terrain is intentionally flat and green (this is a feature, not a bug; the council voted on it)
-- Quest progress is **stored in memory** (not persisted to disk) — restarting the server resets progress. The council is aware. It's in the agenda.
+- Quest-board progress is saved to `playerdata/quests.json`; quest chains, credits, achievements, violations, cosmetics and leaderboards have their own JSON files under the plugin folder. All of them are written atomically (temp file + rename), and a damaged file is reported in the log instead of stopping the plugin.
+- Councillors and recycling bins are tagged persistently. Councillors left over from a previous server session are removed as their chunks load and a fresh set is spawned, so they no longer pile up across restarts; existing recycling bins are re-used and stacked duplicates are removed.
+- Routines are performed once per routine (one councillor "drives" the script, the others take part), and councillors hold still during debates.
+- The councillor schedule follows elapsed world time (a new slot every 2000 ticks), because the dimension's time of day is frozen at noon.
+- Cosmetic armour only occupies empty armour slots and is removed again by `/cosmetics unequip`; your own armour is never replaced. Equipped chat titles are shown as a prefix in chat.
+- Seasonal bonus days multiply all Green Credit awards.
 - The periodic Green Council broadcast fires every 5 minutes in the dimension. This is also intentional.
 - Coal drops are automatically replaced with green dye. The council considers this justice.
+
+---
+
+## 🛠️ Building & Testing
+
+Requires JDK 21+ and Maven.
+
+```
+mvn -f GreenPartyDimension/pom.xml clean verify
+```
+
+This runs the JUnit 5 unit tests and produces `target/GreenPartyDimension-<version>.jar`. CI (`.github/workflows/greenpartydimension.yml`) runs the tests on every pull request and on pushes to `main`/`develop`, stamps a unique version (`1.4.<run number>`), publishes the jar as an artifact and deploys it over SFTP (pull requests to the `testing` environment, `main` to `production`).
 
 ---
 

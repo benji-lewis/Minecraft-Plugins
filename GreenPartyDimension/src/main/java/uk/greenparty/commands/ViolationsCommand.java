@@ -68,9 +68,9 @@ public class ViolationsCommand implements CommandExecutor, TabCompleter {
 
             if (targetUUID == null) {
                 // Try offline player
-                @SuppressWarnings("deprecation")
-                org.bukkit.OfflinePlayer offline = Bukkit.getOfflinePlayer(targetName);
-                if (offline.hasPlayedBefore()) {
+                // Cached lookup only — getOfflinePlayer(String) may block on a Mojang request
+                org.bukkit.OfflinePlayer offline = Bukkit.getOfflinePlayerIfCached(targetName);
+                if (offline != null && offline.hasPlayedBefore()) {
                     targetUUID = offline.getUniqueId();
                 }
             }

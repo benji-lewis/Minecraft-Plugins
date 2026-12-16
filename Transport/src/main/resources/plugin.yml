@@ -9,3 +9,8 @@ commands:
   transport:
     description: Manage the Transport plugin modules.
     usage: /<command> <status|reload|give>
+softdepend: [SpaceTravel]
+permissions:
+  transport.admin:
+    description: Allows reloading the Transport configuration and giving Transport items.
+    default: op

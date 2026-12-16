@@ -7,7 +7,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.*;
-import org.bukkit.event.world.ChunkLoadEvent;
+import org.bukkit.event.world.EntitiesLoadEvent;
 import uk.greenparty.GreenPartyPlugin;
 
 /**
@@ -30,7 +30,7 @@ public class WorldListener implements Listener {
         this.plugin = plugin;
     }
 
-    @EventHandler(priority = EventPriority.HIGH)
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onEntitySpawn(EntitySpawnEvent event) {
         Entity entity = event.getEntity();
         World world = entity.getWorld();
@@ -69,6 +69,14 @@ public class WorldListener implements Listener {
         // Players cannot be damaged in the Verdant Utopia
         // (The health and safety committee spent 3 meetings on this)
         if (entity instanceof Player) {
+            // ...except for the void and /kill: cancelling those would leave a player who
+            // fell out of the world falling forever with no way to die and respawn.
+            EntityDamageEvent.DamageCause cause = event.getCause();
+            if (cause == EntityDamageEvent.DamageCause.VOID
+                || cause == EntityDamageEvent.DamageCause.KILL
+                || cause == EntityDamageEvent.DamageCause.SUICIDE) {
+                return;
+            }
             event.setCancelled(true);
         }
     }
@@ -83,18 +91,23 @@ public class WorldListener implements Listener {
         event.setCancelled(true);
     }
 
+    /**
+     * Reconciles plugin-owned entities when a chunk's entities finish loading: councillors
+     * left behind by an earlier server session are removed, and recycling bins saved with the
+     * world are re-registered (duplicates stacked on one block are dropped).
+     *
+     * @param event the entities-load event
+     */
     @EventHandler
-    public void onChunkLoad(ChunkLoadEvent event) {
-        World world = event.getWorld();
-        if (!plugin.getDimensionManager().isVerdantWorld(world)) return;
+    public void onEntitiesLoad(EntitiesLoadEvent event) {
+        if (!plugin.getDimensionManager().isVerdantWorld(event.getWorld())) return;
 
-        // Don't process every chunk load — too intensive
-        // The council would approve a random quality check
-        if (Math.random() < 0.05) { // 5% of chunks get checked
-            Bukkit.getScheduler().runTaskLater(plugin, () -> {
-                // Nothing to do here currently — chunk generation handles it
-                // But the council likes knowing we checked
-            }, 5L);
+        for (Entity entity : event.getEntities()) {
+            if (entity instanceof Villager) {
+                plugin.getNpcManager().removeIfStale(entity);
+            } else if (entity instanceof ArmorStand) {
+                plugin.getRecyclingManager().handleEntityLoad(entity);
+            }
         }
     }
 
@@ -102,6 +115,11 @@ public class WorldListener implements Listener {
     public void onEntityDeath(EntityDeathEvent event) {
         Entity entity = event.getEntity();
         if (!plugin.getDimensionManager().isVerdantWorld(entity.getWorld())) return;
+
+        // A councillor that dies (e.g. /kill) is forgotten so it can be respawned
+        if (plugin.getNpcManager().isGreenPartyNpc(entity)) {
+            plugin.getNpcManager().handleNpcDeath(entity);
+        }
 
         // Clear drops for any entity that somehow dies
         // The council finds death "aesthetically unpleasant"
@@ -116,7 +134,7 @@ public class WorldListener implements Listener {
         });
     }
 
-    @EventHandler
+    @EventHandler(ignoreCancelled = true)
     public void onFireSpread(org.bukkit.event.block.BlockSpreadEvent event) {
         if (!plugin.getDimensionManager().isVerdantWorld(event.getBlock().getWorld())) return;
 

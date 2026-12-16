@@ -43,8 +43,7 @@ jobs:
         with:
           name: worldcraft-jar
           path: dist
-      - name: Remove previous deployment jar
-        run: rm -f dist/worldcraft.jar
+      # The jar is uploaded to a fixed remote file name, which replaces the previously deployed version.
       - name: Upload jar to testing server
         uses: Dylan700/sftp-upload-action@latest
         with:
@@ -66,8 +65,7 @@ jobs:
         with:
           name: worldcraft-jar
           path: dist
-      - name: Remove previous deployment jar
-        run: rm -f dist/worldcraft.jar
+      # The jar is uploaded to a fixed remote file name, which replaces the previously deployed version.
       - name: Upload jar to production server
         uses: Dylan700/sftp-upload-action@latest
         with:

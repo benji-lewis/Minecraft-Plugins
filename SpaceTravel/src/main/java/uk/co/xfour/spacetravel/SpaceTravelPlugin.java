@@ -16,13 +16,18 @@ import uk.co.xfour.spacetravel.modules.SpaceSuitsModule;
  */
 public final class SpaceTravelPlugin extends JavaPlugin {
     private final List<Module> modules = new ArrayList<>();
+    private SpaceTravelRecipeRegistry recipeRegistry;
 
+    /**
+     * Loads configuration, registers recipes, listeners and commands, then starts every module.
+     */
     @Override
     public void onEnable() {
         saveDefaultConfig();
 
         SpaceTravelItemFactory itemFactory = new SpaceTravelItemFactory(this);
-        new SpaceTravelRecipeRegistry(this, itemFactory).registerRecipes();
+        recipeRegistry = new SpaceTravelRecipeRegistry(this, itemFactory);
+        recipeRegistry.registerRecipes();
         getServer().getPluginManager().registerEvents(new SpaceTravelListener(this, itemFactory), this);
 
         modules.add(new LaunchPadsModule(this));
@@ -45,10 +50,18 @@ public final class SpaceTravelPlugin extends JavaPlugin {
         getLogger().info("SpaceTravel modules initialised.");
     }
 
+    /**
+     * Stops every module and removes the recipes registered by this plugin.
+     */
     @Override
     public void onDisable() {
         for (Module module : modules) {
             module.stop();
+        }
+        modules.clear();
+        if (recipeRegistry != null) {
+            recipeRegistry.unregisterRecipes();
+            recipeRegistry = null;
         }
         getLogger().info("SpaceTravel modules stopped.");
     }

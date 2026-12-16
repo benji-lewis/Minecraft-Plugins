@@ -5,6 +5,7 @@ import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.Villager;
 import org.bukkit.scheduler.BukkitTask;
 import uk.greenparty.GreenPartyPlugin;
 import uk.greenparty.routines.steps.GroupSayStep;
@@ -123,6 +124,21 @@ public class RoutineManager {
         NAMED_LOCATIONS.put("debate_audience_3",  new int[]{  7, -2 });
     }
 
+    /** Blocks an NPC walks per tick while executing a MOVE_TO step. */
+    static final double WALK_SPEED = 0.22;
+
+    /** Horizontal distance at which a walking NPC is snapped onto its target. */
+    static final double ARRIVAL_DISTANCE = 0.3;
+
+    /**
+     * NPC names that appeared in earlier bundled routines.yml files but never existed as
+     * councillors, mapped to the councillor they were meant to be. Existing servers keep
+     * their already-saved routines.yml, so the mapping keeps those routines working.
+     */
+    private static final Map<String, String> LEGACY_NPC_ALIASES = Map.of(
+        "policy director sorrel", "Policy Officer Sedge"
+    );
+
     // ─── Scheduler ────────────────────────────────────────────────────────────
 
     private BukkitTask tickTask;
@@ -166,7 +182,8 @@ public class RoutineManager {
         // 2. Advance movement for all NPCs with move targets
         tickMovement();
 
-        // 3. Advance each NPC's routine state
+        // 3. Advance each running routine. Only the driver NPC's state executes steps;
+        //    followers are locked but passive (otherwise every line fires once per NPC).
         World world = plugin.getDimensionManager().getVerdantWorld();
         if (world == null) return;
 
@@ -174,7 +191,7 @@ public class RoutineManager {
             String npcName = entry.getKey();
             NpcRoutineState state = entry.getValue();
 
-            if (state.isIdle()) continue;
+            if (!state.isDriver()) continue;
 
             // Decrement wait timer
             if (state.isWaiting()) {
@@ -182,27 +199,38 @@ public class RoutineManager {
                 continue;
             }
 
-            // Find the NPC entity
+            Routine routine = state.getCurrentRoutine();
+
+            // Find the driver entity. If its chunk unloaded (or it was removed) the routine
+            // cannot continue — release every participant so nobody stays paused forever.
             Entity npc = findNpc(npcName);
             if (npc == null) {
-                log.warning("[RoutineManager] NPC not found during tick: " + npcName);
-                state.interrupt();
+                log.warning("[RoutineManager] Driver NPC '" + npcName + "' is no longer loaded — stopping routine '"
+                    + routine.getName() + "'.");
+                releaseRoutine(routine);
                 continue;
             }
 
-            Routine routine = state.getCurrentRoutine();
             List<RoutineStep> steps = routine.getSteps();
 
             if (state.getStepIndex() >= steps.size()) {
-                // Routine complete
-                completeRoutine(npcName, state, routine);
+                completeRoutine(routine);
                 continue;
             }
 
             RoutineStep step = steps.get(state.getStepIndex());
 
-            // Execute the step
-            int pauseTicks = step.execute(npc, state, this);
+            // Execute the step. A failing step is skipped rather than re-thrown every tick.
+            int pauseTicks;
+            try {
+                pauseTicks = Math.max(0, step.execute(npc, state, this));
+            } catch (RuntimeException e) {
+                log.warning("[RoutineManager] Step " + state.getStepIndex() + " (" + step.describe()
+                    + ") of routine '" + routine.getName() + "' failed: " + e);
+                state.setScratch("conditional_skip", 0);
+                state.advanceStep(0);
+                continue;
+            }
 
             // Handle GroupSayStep re-entrancy:
             // GroupSayStep is executed once per dialogue line. It re-enters until done.
@@ -213,7 +241,9 @@ public class RoutineManager {
                     // Still more lines to speak — stay on this step, just pause
                     state.setWaitTicksDirect(pauseTicks);
                 } else {
-                    // All lines spoken — advance to next step
+                    // All lines spoken — reset the per-step scratch so a later GROUP_SAY in the
+                    // same routine starts from its first line, then advance.
+                    gss.reset(state);
                     state.advanceStep(pauseTicks);
                 }
             } else {
@@ -221,8 +251,8 @@ public class RoutineManager {
                 int skipSteps = state.getScratchInt("conditional_skip", 0);
                 if (skipSteps > 0) {
                     state.setScratch("conditional_skip", 0);
-                    // Skip N steps (skip_steps = how many to skip after the conditional)
-                    // We already executed the conditional, now skip N more
+                    // Move past the conditional itself, then skip the N steps after it.
+                    state.advanceStep(0);
                     state.skipSteps(skipSteps);
                 } else {
                     state.advanceStep(pauseTicks);
@@ -234,9 +264,12 @@ public class RoutineManager {
     // ─── Routine Lifecycle ────────────────────────────────────────────────────
 
     /**
-     * Start a routine immediately for all its required NPCs.
-     * If any required NPC is mid-routine at the same or higher priority, the
-     * start is blocked and false is returned.
+     * Start a routine immediately.
+     *
+     * <p>Required NPCs that are not currently loaded are skipped with a warning; the routine
+     * starts as long as at least one of them is present. The first present NPC becomes the
+     * <em>driver</em> whose state executes the step list, all others are locked as followers.
+     * If any present NPC is mid-routine at the same or higher priority, the start is blocked.</p>
      *
      * @param routineName The routine identifier from the registry
      * @param priority    Override priority (use -1 to use the routine's default)
@@ -249,18 +282,34 @@ public class RoutineManager {
             return false;
         }
 
-        // Check cooldown
+        // Check cooldown (a routine that has not run since startup is never on cooldown)
         long currentTick = plugin.getServer().getCurrentTick();
-        long lastRun = lastRunTick.getOrDefault(routineName, 0L);
-        if (currentTick - lastRun < routine.getCooldownTicks()) {
+        if (MovementMath.isOnCooldown(lastRunTick.get(routineName), currentTick, routine.getCooldownTicks())) {
             log.info("[RoutineManager] Routine '" + routineName + "' is on cooldown.");
             return false;
         }
 
         int effectivePriority = (priority >= 0) ? priority : routine.getPriority();
 
-        // Check all required NPCs are available
+        // Resolve which required NPCs actually exist right now (keyed by their real name)
+        List<String> present = new ArrayList<>();
         for (String npcName : routine.getRequiredNpcs()) {
+            Entity npc = findNpc(npcName);
+            if (npc == null) {
+                log.warning("[RoutineManager] Required NPC '" + npcName + "' for routine '" + routineName
+                    + "' was not found — continuing without them.");
+                continue;
+            }
+            String key = getNpcDisplayName(npc);
+            if (!present.contains(key)) present.add(key);
+        }
+        if (present.isEmpty()) {
+            log.info("[RoutineManager] None of the NPCs required by '" + routineName + "' are loaded — not starting.");
+            return false;
+        }
+
+        // Check all participating NPCs are available
+        for (String npcName : present) {
             NpcRoutineState state = npcStates.computeIfAbsent(npcName, k -> new NpcRoutineState());
             if (!state.isIdle() && state.getPriority() >= effectivePriority) {
                 log.info("[RoutineManager] NPC '" + npcName + "' is locked by higher/equal priority routine — blocking start of '" + routineName + "'");
@@ -268,42 +317,78 @@ public class RoutineManager {
             }
         }
 
-        // All clear — interrupt any lower-priority routines and start
-        for (String npcName : routine.getRequiredNpcs()) {
+        // All clear — interrupt any lower-priority routines (as a whole) and start
+        for (String npcName : present) {
             NpcRoutineState state = npcStates.get(npcName);
             if (!state.isIdle()) {
                 log.info("[RoutineManager] Interrupting routine '" + state.getCurrentRoutine().getName()
-                    + "' for NPC '" + npcName + "' (preempted by '" + routineName + "')");
-                state.interrupt();
-                plugin.getNpcScheduleManager().resumeNpc(npcName);
+                    + "' (preempted by '" + routineName + "')");
+                releaseRoutine(state.getCurrentRoutine());
             }
-            state.startRoutine(routine);
+        }
+
+        boolean driverAssigned = false;
+        for (String npcName : present) {
+            NpcRoutineState state = npcStates.get(npcName);
+            if (!driverAssigned) {
+                state.startRoutine(routine, effectivePriority);
+                driverAssigned = true;
+            } else {
+                state.followRoutine(routine, effectivePriority);
+            }
 
             // Tell NPCScheduleManager to stop moving this NPC
             plugin.getNpcScheduleManager().pauseNpc(npcName);
         }
 
         log.info("[RoutineManager] Started routine: " + routineName
-            + " (NPCs: " + routine.getRequiredNpcs() + ")");
+            + " (NPCs: " + present + ")");
         return true;
     }
 
-    /** Stop a specific NPC's current routine and return them to the schedule. */
+    /**
+     * Stop the routine a specific NPC is taking part in. Because a routine is a group
+     * performance, this ends it for every participant and returns them all to the schedule.
+     *
+     * @param npcName NPC name (colour codes and case are ignored)
+     */
     public void stopNpcRoutine(String npcName) {
-        NpcRoutineState state = npcStates.get(npcName);
+        NpcRoutineState state = npcStates.get(stateKey(npcName));
         if (state == null || state.isIdle()) return;
 
-        log.info("[RoutineManager] Interrupting routine for NPC: " + npcName);
-        state.interrupt();
-        npcMoveTargets.remove(findNpcUuid(npcName));
-        plugin.getNpcScheduleManager().resumeNpc(npcName);
+        log.info("[RoutineManager] Interrupting routine '" + state.getCurrentRoutine().getName()
+            + "' (requested for NPC: " + npcName + ")");
+        releaseRoutine(state.getCurrentRoutine());
     }
 
-    private void completeRoutine(String npcName, NpcRoutineState state, Routine routine) {
-        log.info("[RoutineManager] Routine '" + routine.getName() + "' completed for NPC: " + npcName);
+    private void completeRoutine(Routine routine) {
+        log.info("[RoutineManager] Routine '" + routine.getName() + "' completed.");
         lastRunTick.put(routine.getName(), (long) plugin.getServer().getCurrentTick());
-        state.complete();
-        plugin.getNpcScheduleManager().resumeNpc(npcName);
+        releaseRoutine(routine);
+    }
+
+    /**
+     * Ends a routine for every NPC taking part in it: clears their state, cancels pending
+     * walk targets, makes seated NPCs stand up again and hands them back to the schedule.
+     */
+    private void releaseRoutine(Routine routine) {
+        if (routine == null) return;
+        for (Map.Entry<String, NpcRoutineState> entry : npcStates.entrySet()) {
+            NpcRoutineState state = entry.getValue();
+            if (state.getCurrentRoutine() != routine) continue;
+
+            String npcName = entry.getKey();
+            state.interrupt();
+
+            Entity npc = findNpc(npcName);
+            if (npc != null) {
+                npcMoveTargets.remove(npc.getUniqueId());
+                if (npc instanceof LivingEntity living) {
+                    living.setSneaking(false);
+                }
+            }
+            plugin.getNpcScheduleManager().resumeNpc(npcName);
+        }
     }
 
     /** Queue a routine to start after a delay. Called by ChainRoutineStep. */
@@ -338,27 +423,34 @@ public class RoutineManager {
             if (npc == null) { it.remove(); continue; }
 
             Location current = npc.getLocation();
-            if (current.getWorld() != target.getWorld()) { it.remove(); continue; }
+            World world = current.getWorld();
+            if (world == null || world != target.getWorld()) { it.remove(); continue; }
 
-            double dist = current.distance(target);
-            if (dist < 1.5) {
+            // Arrival is judged horizontally: the walk follows the terrain surface, so a target
+            // under a roof (or on a raised floor) could never be reached with a 3D check and the
+            // NPC used to jitter above it forever.
+            double remaining = MovementMath.horizontalDistance(
+                current.getX(), current.getZ(), target.getX(), target.getZ());
+            if (remaining <= ARRIVAL_DISTANCE) {
+                Location arrival = target.clone();
+                arrival.setYaw(current.getYaw());
+                arrival.setPitch(0);
+                npc.teleport(arrival);
                 it.remove(); // Arrived
                 continue;
             }
 
-            double dx = target.getX() - current.getX();
-            double dz = target.getZ() - current.getZ();
-            double mag = Math.sqrt(dx * dx + dz * dz);
-            double speed = 0.22;
+            double[] next = MovementMath.stepTowards(
+                current.getX(), current.getZ(), target.getX(), target.getZ(), WALK_SPEED);
+            float yaw = MovementMath.yawTowards(current.getX(), current.getZ(), target.getX(), target.getZ());
 
-            double newX = current.getX() + (dx / mag) * speed;
-            double newZ = current.getZ() + (dz / mag) * speed;
-            float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+            int blockX = (int) Math.floor(next[0]);
+            int blockZ = (int) Math.floor(next[1]);
+            // Never force-load (or generate) chunks just to walk an NPC through them.
+            if (!world.isChunkLoaded(blockX >> 4, blockZ >> 4)) { it.remove(); continue; }
 
-            World world = current.getWorld();
-            int blockY = world.getHighestBlockYAt((int) newX, (int) newZ);
-            Location newLoc = new Location(world, newX, blockY + 1, newZ, yaw, 0);
-            npc.teleport(newLoc);
+            int blockY = world.getHighestBlockYAt(blockX, blockZ);
+            npc.teleport(new Location(world, next[0], blockY + 1, next[1], yaw, 0));
         }
     }
 
@@ -366,14 +458,19 @@ public class RoutineManager {
 
     /**
      * Find an NPC entity by stripped name. Returns null if not found in the Verdant world.
+     * Names used by older bundled routines.yml files are mapped to the councillor that
+     * actually exists (see {@link #LEGACY_NPC_ALIASES}).
+     *
+     * @param name NPC name; colour codes and case are ignored
+     * @return the loaded NPC entity, or {@code null}
      */
     public Entity findNpc(String name) {
         if (name == null) return null;
         World world = plugin.getDimensionManager().getVerdantWorld();
         if (world == null) return null;
-        String stripped = name.replaceAll("§.", "").toLowerCase();
-        for (Entity e : world.getEntities()) {
-            if (e.getType() == EntityType.VILLAGER && e.hasMetadata("greenparty_npc")) {
+        String stripped = resolveAlias(name);
+        for (Entity e : world.getEntitiesByClass(Villager.class)) {
+            if (e.hasMetadata("greenparty_npc")) {
                 String npcName = e.getCustomName();
                 if (npcName != null && npcName.replaceAll("§.", "").equalsIgnoreCase(stripped)) {
                     return e;
@@ -383,9 +480,26 @@ public class RoutineManager {
         return null;
     }
 
-    private UUID findNpcUuid(String name) {
-        Entity e = findNpc(name);
-        return e != null ? e.getUniqueId() : null;
+    /**
+     * Normalises an NPC name from routines.yml or a command: strips colour codes, trims and
+     * applies the legacy alias table.
+     *
+     * @param name the raw name
+     * @return the name of the councillor to look up
+     */
+    static String resolveAlias(String name) {
+        String stripped = name.replaceAll("§.", "").trim();
+        return LEGACY_NPC_ALIASES.getOrDefault(stripped.toLowerCase(Locale.ROOT), stripped);
+    }
+
+    /** Finds the key under which an NPC's state is stored, ignoring case and aliases. */
+    private String stateKey(String name) {
+        if (name == null) return "";
+        String resolved = resolveAlias(name);
+        for (String key : npcStates.keySet()) {
+            if (key.equalsIgnoreCase(resolved)) return key;
+        }
+        return resolved;
     }
 
     public String getNpcDisplayName(Entity npc) {
@@ -556,14 +670,28 @@ public class RoutineManager {
         return routineRegistry.get(name);
     }
 
+    /**
+     * Returns the routine state of an NPC.
+     *
+     * @param npcName NPC name (colour codes, case and legacy aliases are tolerated)
+     * @return the live state, or a fresh idle state if the NPC has never been in a routine
+     */
     public NpcRoutineState getNpcState(String npcName) {
-        return npcStates.getOrDefault(npcName, new NpcRoutineState());
+        return npcStates.getOrDefault(stateKey(npcName), new NpcRoutineState());
     }
 
     // ─── Cleanup ──────────────────────────────────────────────────────────────
 
+    /**
+     * Stops the tick loop and ends every running routine. Called on plugin disable.
+     */
     public void cancelAll() {
         if (tickTask != null) tickTask.cancel();
-        npcStates.values().forEach(NpcRoutineState::interrupt);
+        pendingQueue.clear();
+        pendingNames.clear();
+        npcMoveTargets.clear();
+        for (NpcRoutineState state : npcStates.values()) {
+            if (!state.isIdle()) releaseRoutine(state.getCurrentRoutine());
+        }
     }
 }

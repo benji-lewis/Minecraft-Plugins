@@ -1,8 +1,13 @@
 modules:
   just-stop-oil:
     enabled: true
+    # Chance (0.0 - 1.0) that pouring lava summons a protester.
     spawn-chance: 0.35
+    # Ticks a protester keeps running after being attacked before it despawns.
     despawn-ticks: 300
+    # Ticks after which a protester that nobody attacked gives up and leaves.
+    max-lifetime-ticks: 2400
+    # Radius, in blocks, within which players hear the protester's chant.
     radius: 16.0
     prefix: '&6[Just Stop Oil]'
     messages:
@@ -10,14 +15,27 @@ modules:
       - '&cProtect the planet!'
   peta-volunteers:
     enabled: true
+    # Chance (0.0 - 1.0) that killing an animal summons a volunteer.
     spawn-chance: 0.30
+    # Ticks before a volunteer leaves.
+    despawn-ticks: 600
+    # Radius, in blocks, within which players hear the volunteer.
+    radius: 14.0
   debt-collector:
     enabled: true
+    # Players below this experience level are chased by a debt collector.
     mock-balance-threshold: 5.0
   asbestos-hazard:
     enabled: true
+    # Asbestos only drops from rock mined at or below this height.
     max-y: 32
     drop-chance: 0.12
   kim-jong-un:
     enabled: true
     fire-charge-launch-enabled: true
+    # Seconds a player must wait between strikes. 0 disables the cooldown.
+    cooldown-seconds: 5.0
+    # Explosion power (TNT is 4.0).
+    power: 3.5
+    # Maximum distance, in blocks, to the targeted block.
+    range: 80

@@ -1,5 +1,7 @@
 package uk.greenparty;
 
+import uk.greenparty.util.AtomicFileWriter;
+
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.reflect.TypeToken;
@@ -178,10 +180,8 @@ public class GreenPartyPlugin extends JavaPlugin {
         getCommand("debate").setTabCompleter(dc);
 
         // Tab completers
-        ViolationsCommand vc = new ViolationsCommand(this);
-        getCommand("violations").setTabCompleter(vc);
-        MotionCommand mc = new MotionCommand(this);
-        getCommand("motion").setTabCompleter(mc);
+        getCommand("violations").setTabCompleter(new ViolationsCommand(this));
+        getCommand("motion").setTabCompleter(new MotionCommand(this));
 
         // Phase 4 commands
         LeaderboardCommand lbc = new LeaderboardCommand(this);
@@ -269,6 +269,7 @@ public class GreenPartyPlugin extends JavaPlugin {
         if (progressionManager != null) progressionManager.saveData();
 
         // Cancel tasks
+        if (questManager != null)      questManager.saveData();
         if (motionManager != null)       motionManager.cancelAll();
         if (announcementManager != null) announcementManager.cancelAll();
         if (violationManager != null)    violationManager.cancelTasks();
@@ -302,7 +303,7 @@ public class GreenPartyPlugin extends JavaPlugin {
                     } catch (IllegalArgumentException ignored) {}
                 }
             }
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             getLogger().severe("[Kidnap] Failed to load kidnapped list: " + e.getMessage());
         }
 
@@ -313,7 +314,7 @@ public class GreenPartyPlugin extends JavaPlugin {
         List<String> raw = kidnappedPlayers.stream()
             .map(UUID::toString)
             .collect(Collectors.toList());
-        try (Writer w = new FileWriter(kidnappedFile)) {
+        try (Writer w = new AtomicFileWriter(kidnappedFile)) {
             gson.toJson(raw, w);
         } catch (IOException e) {
             getLogger().severe("[Kidnap] Failed to save kidnapped list: " + e.getMessage());
@@ -322,6 +323,18 @@ public class GreenPartyPlugin extends JavaPlugin {
 
     public boolean isKidnapped(UUID uuid) {
         return kidnappedPlayers.contains(uuid);
+    }
+
+    /**
+     * Returns whether a player is bound to the Verdant Utopia: either already on the
+     * persistent kidnapped list or named in the {@code kidnap-targets} config list.
+     *
+     * @param player the player to check
+     * @return {@code true} if the player may not leave the dimension
+     */
+    public boolean isConscripted(org.bukkit.entity.Player player) {
+        return isKidnapped(player.getUniqueId())
+            || getKidnapTargets().contains(player.getName().toLowerCase(Locale.ROOT));
     }
 
     public void addKidnapped(UUID uuid) {
@@ -349,7 +362,7 @@ public class GreenPartyPlugin extends JavaPlugin {
             return Collections.emptyList();
         }
         return raw.stream()
-            .map(String::toLowerCase)
+            .map(name -> name.toLowerCase(Locale.ROOT))
             .collect(Collectors.toList());
     }
 

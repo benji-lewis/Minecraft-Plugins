@@ -5,6 +5,7 @@ import com.google.gson.reflect.TypeToken;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import uk.greenparty.GreenPartyPlugin;
+import uk.greenparty.util.AtomicFileWriter;
 
 import java.io.*;
 import java.lang.reflect.Type;
@@ -239,13 +240,13 @@ public class ProgressionManager {
                     } catch (Exception ignored) {}
                 }
             }
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             plugin.getLogger().warning("[Progression] Could not load data: " + e.getMessage());
         }
     }
 
     public void saveData() {
-        try (Writer w = new FileWriter(dataFile)) {
+        try (Writer w = new AtomicFileWriter(dataFile)) {
             JsonObject obj = new JsonObject();
 
             JsonObject cc = new JsonObject();

@@ -114,8 +114,22 @@ public class HecklerManager {
         "§a%s (weeping slightly): §7%s. Thank you. On behalf of every composter in this dimension.",
     };
 
+    /** Per-player cooldown between heckles in milliseconds (config: heckler.cooldown-ms). */
+    private final long cooldownMs;
+
     public HecklerManager(GreenPartyPlugin plugin) {
         this.plugin = plugin;
+        long configured = plugin.getConfig().getLong("heckler.cooldown-ms", HECKLE_COOLDOWN_MS);
+        this.cooldownMs = configured >= 0 ? configured : HECKLE_COOLDOWN_MS;
+    }
+
+    /**
+     * Forgets the cooldown entry of a player who has left the server.
+     *
+     * @param player the player who quit
+     */
+    public void onPlayerQuit(Player player) {
+        lastHeckleTime.remove(player.getUniqueId());
     }
 
     // ─── Public Trigger Methods ───────────────────────────────────────────────
@@ -207,7 +221,7 @@ public class HecklerManager {
 
     private boolean isOnCooldown(Player player) {
         long last = lastHeckleTime.getOrDefault(player.getUniqueId(), 0L);
-        return (System.currentTimeMillis() - last) < HECKLE_COOLDOWN_MS;
+        return (System.currentTimeMillis() - last) < cooldownMs;
     }
 
     private void markHeckled(Player player) {
@@ -228,8 +242,8 @@ public class HecklerManager {
         World world = plugin.getDimensionManager().getVerdantWorld();
         if (world != null) {
             List<Entity> npcs = new ArrayList<>();
-            for (Entity e : world.getEntities()) {
-                if (e.getType() == EntityType.VILLAGER && e.hasMetadata("greenparty_npc")) {
+            for (Entity e : world.getEntitiesByClass(org.bukkit.entity.Villager.class)) {
+                if (e.hasMetadata("greenparty_npc")) {
                     npcs.add(e);
                 }
             }

@@ -6,6 +6,16 @@ import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import uk.greenparty.GreenPartyPlugin;
+import uk.greenparty.util.AtomicFileWriter;
+import uk.greenparty.util.Inventories;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import java.io.File;
+import java.io.FileReader;
+import java.io.IOException;
+import java.io.Reader;
+import java.io.Writer;
 
 import java.util.*;
 
@@ -104,8 +114,87 @@ public class QuestManager {
         ));
     }
 
+    private final Gson gson = new GsonBuilder().setPrettyPrinting().create();
+    private final File dataFile;
+
     public QuestManager(GreenPartyPlugin plugin) {
         this.plugin = plugin;
+        this.dataFile = new File(plugin.getDataFolder(), "playerdata/quests.json");
+        loadData();
+    }
+
+    // ─── Persistence ──────────────────────────────────────────────────────────
+
+    /** JSON shape of playerdata/quests.json. */
+    private static class SavedQuests {
+        Map<String, Map<String, Integer>> progress = new LinkedHashMap<>();
+        Map<String, List<String>> completed = new LinkedHashMap<>();
+        Map<String, List<String>> active = new LinkedHashMap<>();
+    }
+
+    /**
+     * Loads quest state from disk. Quest boards used to live in memory only, so every restart
+     * wiped progress and made all quest rewards claimable again.
+     */
+    private void loadData() {
+        if (!dataFile.exists()) return;
+        try (Reader r = new FileReader(dataFile, java.nio.charset.StandardCharsets.UTF_8)) {
+            SavedQuests saved = gson.fromJson(r, SavedQuests.class);
+            if (saved == null) return;
+            if (saved.progress != null) saved.progress.forEach((id, map) -> {
+                UUID uuid = parseUuid(id);
+                if (uuid != null && map != null) playerProgress.put(uuid, new HashMap<>(map));
+            });
+            if (saved.completed != null) saved.completed.forEach((id, list) -> {
+                UUID uuid = parseUuid(id);
+                if (uuid != null && list != null) completedQuests.put(uuid, new HashSet<>(list));
+            });
+            if (saved.active != null) saved.active.forEach((id, list) -> {
+                UUID uuid = parseUuid(id);
+                if (uuid != null && list != null) {
+                    List<String> known = new ArrayList<>(list);
+                    known.removeIf(questId -> !QUESTS.containsKey(questId));
+                    activeQuests.put(uuid, known);
+                }
+            });
+        } catch (IOException | RuntimeException e) {
+            plugin.getLogger().warning("[Quests] Could not load quest data: " + e.getMessage());
+        }
+    }
+
+    private static UUID parseUuid(String raw) {
+        try {
+            return UUID.fromString(raw);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Writes all quest boards (active quests, progress and completions) to
+     * {@code playerdata/quests.json}.
+     */
+    /**
+     * Returns how many quest-board quests a player has completed.
+     *
+     * @param player the player
+     * @return the number of completed quests
+     */
+    public int getCompletedQuestCount(Player player) {
+        Set<String> done = completedQuests.get(player.getUniqueId());
+        return done == null ? 0 : done.size();
+    }
+
+    public void saveData() {
+        SavedQuests saved = new SavedQuests();
+        playerProgress.forEach((uuid, map) -> saved.progress.put(uuid.toString(), map));
+        completedQuests.forEach((uuid, set) -> saved.completed.put(uuid.toString(), new ArrayList<>(set)));
+        activeQuests.forEach((uuid, list) -> saved.active.put(uuid.toString(), list));
+        try (Writer w = new AtomicFileWriter(dataFile)) {
+            gson.toJson(saved, w);
+        } catch (IOException e) {
+            plugin.getLogger().warning("[Quests] Could not save quest data: " + e.getMessage());
+        }
     }
 
     public void assignQuests(Player player) {
@@ -226,7 +315,7 @@ public class QuestManager {
                 Material mat = Material.matchMaterial(parts[0]);
                 int qty = parts.length > 1 ? Integer.parseInt(parts[1]) : 1;
                 if (mat != null) {
-                    player.getInventory().addItem(new ItemStack(mat, qty));
+                    Inventories.giveOrDrop(player, new ItemStack(mat, qty));
                     player.sendMessage("§a+" + qty + " §7" + formatMaterialName(parts[0]));
                 }
             } catch (Exception ignored) {}
@@ -240,6 +329,12 @@ public class QuestManager {
 
         // Broadcast (if they want fame)
         int completed = completedQuests.getOrDefault(uuid, new HashSet<>()).size();
+
+        // Cosmetic unlocks that count completed quests (board quests + finished chains)
+        plugin.getCosmeticsManager().onQuestCompleted(player,
+            completed + plugin.getQuestChainManager().getCompletedChainsCount(player));
+        saveData();
+
         if (completed % 3 == 0) {
             Bukkit.broadcastMessage("§2🌿 " + player.getName() + " has completed " + completed + " Green Party quests! The council is pleased!");
         }
@@ -250,6 +345,7 @@ public class QuestManager {
         playerProgress.remove(uuid);
         completedQuests.remove(uuid);
         activeQuests.remove(uuid);
+        saveData();
         player.sendMessage("§aYour Green Party progress has been reset. The council calls this 'starting fresh'. Like compost.");
     }
 

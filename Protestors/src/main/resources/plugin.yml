@@ -5,3 +5,7 @@ api-version: '1.21'
 author: xfour
 website: https://github.com/xfour/Minecraft-Plugins
 description: Monoplugin that combines all protest-themed modules.
+permissions:
+  protestors.kimjongun.launch:
+    description: Launch an explosive strike by sneaking and right-clicking with a fire charge.
+    default: true

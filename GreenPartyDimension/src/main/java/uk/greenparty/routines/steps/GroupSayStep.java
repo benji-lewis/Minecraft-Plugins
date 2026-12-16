@@ -64,7 +64,9 @@ public class GroupSayStep implements RoutineStep {
 
         DialogueLine line = lines.get(index);
         Entity speaker = manager.findNpc(line.speakerName());
-        String displayName = manager.getNpcDisplayName(speaker != null ? speaker : npc);
+        // If the speaker is not loaded, still attribute the line to them rather than to
+        // whichever NPC happens to be driving the routine.
+        String displayName = speaker != null ? manager.getNpcDisplayName(speaker) : line.speakerName();
 
         String formatted = "§2[" + displayName + "] §7" + line.message();
         World world = npc.getWorld();
@@ -93,6 +95,18 @@ public class GroupSayStep implements RoutineStep {
      */
     public boolean isDone(NpcRoutineState state) {
         return state.getScratchBool(SCRATCH_DONE, false);
+    }
+
+    /**
+     * Clears this step's progress markers from the routine state. Must be called once the
+     * step has finished so that a later GROUP_SAY in the same routine starts at its first
+     * line instead of inheriting the previous step's line counter and "done" flag.
+     *
+     * @param state the routine state the step was executed with
+     */
+    public void reset(NpcRoutineState state) {
+        state.setScratch(SCRATCH_INDEX, 0);
+        state.setScratch(SCRATCH_DONE, false);
     }
 
     public List<DialogueLine> getLines() { return lines; }

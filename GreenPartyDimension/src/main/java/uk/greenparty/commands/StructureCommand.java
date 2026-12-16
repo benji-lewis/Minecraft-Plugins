@@ -55,7 +55,7 @@ public class StructureCommand implements CommandExecutor, TabCompleter {
                 player.sendMessage("§2§l======================");
             }
             case "rebuild" -> {
-                if (!player.hasPermission("greenparty.admin")) {
+                if (!canRebuild(player)) {
                     player.sendMessage("§cAdmins only.");
                     return true;
                 }
@@ -72,7 +72,7 @@ public class StructureCommand implements CommandExecutor, TabCompleter {
                 }
             }
             case "rebuild-all", "regenerate" -> {
-                if (!player.hasPermission("greenparty.admin")) {
+                if (!canRebuild(player)) {
                     player.sendMessage("§cAdmins only.");
                     return true;
                 }
@@ -92,6 +92,15 @@ public class StructureCommand implements CommandExecutor, TabCompleter {
     private void rebuildAll(Player player) {
         StructureManager sm = plugin.getStructureManager();
 
+        // Resolve the Verdant Utopia world first. There is deliberately no fallback to the
+        // player's current world: that pasted the four structures into the overworld (or
+        // wherever the admin stood) whenever the dimension was not loaded.
+        World world = plugin.getDimensionManager().getVerdantWorld();
+        if (world == null) {
+            player.sendMessage("§c[Structures] The Verdant Utopia is not loaded — nothing was rebuilt.");
+            return;
+        }
+
         // Mark all 4 structures as unbuilt
         for (String id : STRUCTURE_IDS) {
             StructureManager.StructureInfo info = sm.getStructure(id);
@@ -101,25 +110,22 @@ public class StructureCommand implements CommandExecutor, TabCompleter {
         }
         sm.saveData();
 
-        // Resolve the Verdant Utopia world
-        String worldName = plugin.getConfig().getString("dimension.name", "the_verdant_utopia");
-        World world = plugin.getServer().getWorld(worldName);
-        if (world == null) {
-            // Fall back to the world the player is currently in
-            world = player.getWorld();
-        }
-
         player.sendMessage("§2[Structures] §aAll 4 structures marked for rebuild. Regenerating now — stand back!");
         plugin.getLogger().info("[Structures] Admin " + player.getName() + " triggered a full structure rebuild via /structure rebuild-all.");
 
         sm.initialiseStructures(world);
     }
 
+    /** Rebuilding is allowed for admins and holders of the dedicated rebuild node. */
+    private static boolean canRebuild(CommandSender sender) {
+        return sender.hasPermission("greenparty.admin") || sender.hasPermission("greenparty.structure.rebuild");
+    }
+
     private void showHelp(Player player) {
         player.sendMessage("§2§l===== STRUCTURE COMMANDS =====");
         player.sendMessage("§a/structure list §7— list all structures");
         player.sendMessage("§a/structure info <name> §7— structure details");
-        if (player.hasPermission("greenparty.admin")) {
+        if (canRebuild(player)) {
             player.sendMessage("§c/structure rebuild <name> §8[admin] §7— force rebuild one");
             player.sendMessage("§c/structure rebuild-all §8[admin] §7— regenerate all structures immediately");
         }
@@ -131,7 +137,7 @@ public class StructureCommand implements CommandExecutor, TabCompleter {
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         if (args.length == 1) {
             List<String> subs = new ArrayList<>(Arrays.asList("info", "list"));
-            if (sender.hasPermission("greenparty.admin")) {
+            if (canRebuild(sender)) {
                 subs.add("rebuild");
                 subs.add("rebuild-all");
                 subs.add("regenerate");

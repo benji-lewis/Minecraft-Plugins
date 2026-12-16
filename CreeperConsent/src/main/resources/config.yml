@@ -3,7 +3,11 @@
 # Enable or disable the plugin
 enabled: true
 
-# Messages shown to the player
+# Hold creepers still while they wait for an answer.
+# When false a waiting creeper keeps following its target but still cannot explode.
+freeze-while-waiting: true
+
+# Messages shown to the player. Colour codes use '&' (for example '&6Gold text').
 messages:
   title: "A creeper has asked for permission to explode"
   accept: "Sure, let's go"

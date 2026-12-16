@@ -163,9 +163,10 @@ public class GreenPartyCommand implements CommandExecutor, TabCompleter {
             targetUUID = target.getUniqueId();
             resolvedName = target.getName();
         } else {
-            @SuppressWarnings("deprecation")
-            org.bukkit.OfflinePlayer offline = Bukkit.getOfflinePlayer(targetName);
-            if (offline.hasPlayedBefore()) {
+            // Cached lookup only: getOfflinePlayer(String) can block the main thread on a
+            // web request to Mojang for names the server has never seen.
+            org.bukkit.OfflinePlayer offline = Bukkit.getOfflinePlayerIfCached(targetName);
+            if (offline != null && offline.hasPlayedBefore()) {
                 targetUUID = offline.getUniqueId();
                 resolvedName = offline.getName() != null ? offline.getName() : targetName;
             }

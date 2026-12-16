@@ -1,6 +1,6 @@
 name: Worldcraft
 main: uk.co.xfour.worldcraft.WorldcraftPlugin
-version: 1.0.0
+version: ${project.version}
 api-version: '1.21'
 description: Adds world flags and flag poles to Minecraft.
 commands:
@@ -10,5 +10,11 @@ commands:
     permission: worldcraft.use
 permissions:
   worldcraft.use:
-    description: Allows players to use Worldcraft commands.
+    description: Allows players to use /worldcraft and receive flag maps.
     default: true
+  worldcraft.flagpole:
+    description: Allows placing flag poles with /worldcraft flagpole.
+    default: op
+  worldcraft.reload:
+    description: Allows reloading the Worldcraft configuration.
+    default: op

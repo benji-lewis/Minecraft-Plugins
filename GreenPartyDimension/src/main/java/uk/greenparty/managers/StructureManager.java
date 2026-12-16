@@ -17,6 +17,7 @@ import org.bukkit.block.data.type.Door;
 import org.bukkit.block.data.Orientable;
 import org.bukkit.entity.Player;
 import uk.greenparty.GreenPartyPlugin;
+import uk.greenparty.util.AtomicFileWriter;
 import uk.greenparty.routines.LocationRegistry;
 
 import java.io.*;
@@ -926,13 +927,13 @@ public class StructureManager {
             Type t = new TypeToken<Map<String, StructureInfo>>() {}.getType();
             Map<String, StructureInfo> loaded = gson.fromJson(r, t);
             if (loaded != null) structures.putAll(loaded);
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             plugin.getLogger().warning("[Structures] Could not load structure data: " + e.getMessage());
         }
     }
 
     public void saveData() {
-        try (Writer w = new FileWriter(dataFile)) {
+        try (Writer w = new AtomicFileWriter(dataFile)) {
             gson.toJson(structures, w);
         } catch (IOException e) {
             plugin.getLogger().warning("[Structures] Could not save structure data: " + e.getMessage());

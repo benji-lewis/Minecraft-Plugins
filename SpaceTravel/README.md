@@ -4,11 +4,14 @@ SpaceTravel adds configurable interplanetary travel systems such as launch pads,
 
 ## Commands
 - `/spacetravel status` - lists module enablement and loaded module count.
-- `/spacetravel reload` - reloads the configuration file.
-- `/spacetravel give <player> <item> [amount]` - gives a space travel item to a player (omit `<player>` to give to yourself).
+- `/spacetravel reload` - reloads the configuration file. Requires `spacetravel.admin`.
+- `/spacetravel give <player> <item> [amount]` - gives a space travel item to a player (omit `<player>` to give to yourself). Amount is 1-64. Requires `spacetravel.admin`.
+
+## Permissions
+- `spacetravel.admin` (default: op) - allows `/spacetravel reload` and `/spacetravel give`.
 
 ## Crafting & Usage
-Space travel tools are crafted via custom recipes and used by right-clicking with the crafted item. Launch pads are now placeable blocks that can be activated for cooldown-controlled launches. See the player documentation for full recipes and usage guidance.
+Space travel tools are crafted via custom recipes and used by right-clicking with the crafted item. Launch pads are placed like normal blocks (so build protection applies), can be activated for cooldown-controlled launches, and drop their beacon item again when broken. Launch pads cannot be moved by pistons or destroyed by explosions. See the player documentation for full recipes and usage guidance.
 
 ## Modules
 
@@ -19,12 +22,12 @@ Space travel tools are crafted via custom recipes and used by right-clicking wit
 ### Orbital stations
 - Config path: `modules.orbital-stations`
 - Key options: `max-docks`, `airlocks-required`
-- Orbital docks are generated around world spawn when docking passes are used.
+- Orbital docks are generated around world spawn when docking passes are used. A pass is not consumed if the dock is obstructed.
 
 ### Planet routes
 - Config path: `modules.planet-routes`
 - Key options: `default-window-hours`, `route-limit`
-- Route charts apply a travel buff and respect per-player travel window cooldowns.
+- Route charts apply a travel buff and respect per-player travel window cooldowns. `default-window-hours` is limited to 1-72 and the window persists across restarts.
 
 ### Space suits
 - Config path: `modules.space-suits`

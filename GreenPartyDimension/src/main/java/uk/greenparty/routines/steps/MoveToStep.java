@@ -57,7 +57,10 @@ public class MoveToStep implements RoutineStep {
         }
 
         // WALK: register target in RoutineManager's movement map and estimate ticks
-        double dist = target.getLocation().distance(dest);
+        Location from = target.getLocation();
+        if (from.getWorld() != dest.getWorld()) return 0; // different world — cannot walk there
+        double dist = uk.greenparty.routines.MovementMath.horizontalDistance(
+            from.getX(), from.getZ(), dest.getX(), dest.getZ());
         int estimatedTicks = (int) Math.ceil(dist / 0.22); // ~0.22 blocks/tick
 
         manager.setNpcMoveTarget(target, dest);

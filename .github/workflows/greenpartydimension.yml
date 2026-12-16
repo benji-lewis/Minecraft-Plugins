@@ -1,65 +1,114 @@
-name: Build Green Party Dimension
+name: Green Party Dimension
 
 on:
   push:
-    branches:
-      - main
-    paths:
-      - 'GreenPartyDimension/src/**'
-      - 'GreenPartyDimension/pom.xml'
-      - '.github/workflows/greenpartydimension.yml'
+    branches: ["main", "develop"]
+    paths: ["GreenPartyDimension/**", ".github/workflows/greenpartydimension.yml"]
+    # Release tags, e.g. v1.4.6-green (tag pushes are not filtered by paths)
+    tags: ["v*green*"]
   pull_request:
-    branches:
-      - main
-    paths:
-      - 'GreenPartyDimension/src/**'
-      - 'GreenPartyDimension/pom.xml'
+    paths: ["GreenPartyDimension/**", ".github/workflows/greenpartydimension.yml"]
+
+permissions:
+  contents: read
 
 jobs:
-  build:
+  test-greenpartydimension:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        java-version: [21]
-
+    env:
+      PLUGIN_VERSION: 1.4.${{ github.run_number }}
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Java ${{ matrix.java-version }}
-        uses: actions/setup-java@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
         with:
-          java-version: ${{ matrix.java-version }}
-          distribution: 'temurin'
-          cache: 'maven'
-
-      - name: Build with Maven
-        run: |
-          cd GreenPartyDimension
-          mvn clean package -DskipTests
-
-      - name: Upload JAR artifact
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Run tests
+        run: mvn -B -f GreenPartyDimension/pom.xml test
+      - name: Set build version
+        run: mvn -B -f GreenPartyDimension/pom.xml versions:set -DnewVersion=${PLUGIN_VERSION} -DgenerateBackupPoms=false
+      - name: Package jar
+        run: mvn -B -f GreenPartyDimension/pom.xml -DskipTests package
+      - name: Upload jar artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GreenPartyDimension-plugin
-          path: GreenPartyDimension/target/GreenPartyDimension-*.jar
+          name: greenpartydimension-jar
+          # The shaded plugin jar only (not the original-*.jar left behind by the shade plugin)
+          path: GreenPartyDimension/target/GreenPartyDimension-${{ env.PLUGIN_VERSION }}.jar
           if-no-files-found: error
           retention-days: 30
+      - name: Build summary
+        run: |
+          echo "## Green Party Dimension build" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "**Artifact**: GreenPartyDimension-${PLUGIN_VERSION}.jar" >> "$GITHUB_STEP_SUMMARY"
+          echo "**Java version**: 21" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Create Release (on version tag)
-        if: startsWith(github.ref, 'refs/tags/v') && contains(github.ref, 'green')
-        uses: softprops/action-gh-release@v1
+  deploy-testing:
+    runs-on: ubuntu-latest
+    needs: test-greenpartydimension
+    if: github.event_name == 'pull_request'
+    environment: testing
+    env:
+      PLUGIN_VERSION: 1.4.${{ github.run_number }}
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          files: GreenPartyDimension/target/GreenPartyDimension-*.jar
+          name: greenpartydimension-jar
+          path: dist
+      - name: Remove previous deployment jar
+        run: rm -f dist/GreenPartyDimension.jar
+      # Uploading to a fixed remote name replaces the previously deployed version.
+      - name: Upload jar to testing server
+        uses: Dylan700/sftp-upload-action@latest
+        with:
+          server: ${{ vars.SFTP_URL }}
+          username: ${{ vars.SFTP_USERNAME }}
+          password: ${{ secrets.SFTP_PASSWORD }}
+          port: ${{ vars.SFTP_PORT }}
+          uploads: ./dist/GreenPartyDimension-${{ env.PLUGIN_VERSION }}.jar => ./plugins/GreenPartyDimension.jar
+
+  deploy-production:
+    runs-on: ubuntu-latest
+    needs: test-greenpartydimension
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    environment: production
+    env:
+      PLUGIN_VERSION: 1.4.${{ github.run_number }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: greenpartydimension-jar
+          path: dist
+      - name: Remove previous deployment jar
+        run: rm -f dist/GreenPartyDimension.jar
+      # Uploading to a fixed remote name replaces the previously deployed version.
+      - name: Upload jar to production server
+        uses: Dylan700/sftp-upload-action@latest
+        with:
+          server: ${{ vars.SFTP_URL }}
+          username: ${{ vars.SFTP_USERNAME }}
+          password: ${{ secrets.SFTP_PASSWORD }}
+          port: ${{ vars.SFTP_PORT }}
+          uploads: ./dist/GreenPartyDimension-${{ env.PLUGIN_VERSION }}.jar => ./plugins/GreenPartyDimension.jar
+
+  release:
+    runs-on: ubuntu-latest
+    needs: test-greenpartydimension
+    if: startsWith(github.ref, 'refs/tags/v') && contains(github.ref, 'green')
+    permissions:
+      contents: write
+    env:
+      PLUGIN_VERSION: 1.4.${{ github.run_number }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: greenpartydimension-jar
+          path: dist
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/GreenPartyDimension-${{ env.PLUGIN_VERSION }}.jar
           draft: false
           prerelease: false
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build Summary
-        run: |
-          echo "## Green Party Dimension Build ✅" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "**Artifact**: GreenPartyDimension-1.4.5.jar" >> $GITHUB_STEP_SUMMARY
-          echo "**Java Version**: ${{ matrix.java-version }}" >> $GITHUB_STEP_SUMMARY
-          echo "**Status**: Ready for testing" >> $GITHUB_STEP_SUMMARY

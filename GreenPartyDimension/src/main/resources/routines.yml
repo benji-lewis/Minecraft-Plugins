@@ -41,7 +41,7 @@ routines:
     required_npcs:
       - "Councillor Wheatgrass"
       - "Recycling Evangelist Bramble"
-      - "Policy Director Sorrel"
+      - "Policy Officer Sedge"
       - "Treasurer Daisy"
     duration_ticks: 4200
     cooldown_ticks: 18000   # 15-minute cooldown (30-min in-game cycle)
@@ -69,7 +69,7 @@ routines:
         speed: WALK
 
       - type: MOVE_TO
-        npc: "Policy Director Sorrel"
+        npc: "Policy Officer Sedge"
         location: "chamber_seat_2"
         speed: WALK
 
@@ -84,7 +84,7 @@ routines:
         face_target: "Councillor Wheatgrass"
 
       - type: TURN_FACE
-        npc: "Policy Director Sorrel"
+        npc: "Policy Officer Sedge"
         face_target: "Councillor Wheatgrass"
 
       - type: TURN_FACE
@@ -97,7 +97,7 @@ routines:
         duration_ticks: 0
 
       - type: SIT
-        npc: "Policy Director Sorrel"
+        npc: "Policy Officer Sedge"
         duration_ticks: 0
 
       - type: SIT
@@ -136,7 +136,7 @@ routines:
             message: "Bramble. We are discussing Motion 77c. Please focus."
           - speaker: "Recycling Evangelist Bramble"
             message: "I'm VERY focused. Focused on sustainability. Which these chairs may not be."
-          - speaker: "Policy Director Sorrel"
+          - speaker: "Policy Officer Sedge"
             message: "I've reviewed the motion. It has 47 sub-clauses. I wrote 43 of them."
           - speaker: "Treasurer Daisy"
             message: "The budget for tree-planting per document is §a47 Green Credits§7. Per document. We have 847 documents."
@@ -144,7 +144,7 @@ routines:
             message: "The maths is frankly irrelevant, Daisy. This is about principle."
           - speaker: "Treasurer Daisy"
             message: "§8(It is not irrelevant.)"
-          - speaker: "Policy Director Sorrel"
+          - speaker: "Policy Officer Sedge"
             message: "Sub-clause 31 actually addresses the funding mechanism. It proposes a bake sale."
           - speaker: "Recycling Evangelist Bramble"
             message: "I can confirm the chairs are made from oak. NON-RECYCLED oak. I'm filing a complaint."
@@ -196,7 +196,7 @@ routines:
         npc: "Recycling Evangelist Bramble"
 
       - type: STAND
-        npc: "Policy Director Sorrel"
+        npc: "Policy Officer Sedge"
 
       - type: STAND
         npc: "Treasurer Daisy"
@@ -216,7 +216,7 @@ routines:
     required_npcs:
       - "Councillor Wheatgrass"
       - "Recycling Evangelist Bramble"
-      - "Policy Director Sorrel"
+      - "Policy Officer Sedge"
       - "Treasurer Daisy"
     duration_ticks: 400
     cooldown_ticks: 0     # No cooldown — only triggered by chain
@@ -235,7 +235,7 @@ routines:
         speed: WALK
 
       - type: MOVE_TO
-        npc: "Policy Director Sorrel"
+        npc: "Policy Officer Sedge"
         location: "spawn"
         speed: WALK
 
@@ -255,7 +255,7 @@ routines:
     required_npcs:
       - "Councillor Wheatgrass"
       - "Recycling Evangelist Bramble"
-      - "Policy Director Sorrel"
+      - "Policy Officer Sedge"
     duration_ticks: 3000
     cooldown_ticks: 14400   # 12-minute cooldown
     priority: 5
@@ -283,7 +283,7 @@ routines:
         speed: WALK
 
       - type: MOVE_TO
-        npc: "Policy Director Sorrel"
+        npc: "Policy Officer Sedge"
         location: "tree_farm_oak"
         speed: WALK
 
@@ -301,7 +301,7 @@ routines:
         face_target: "tree_farm_birch"
 
       - type: TURN_FACE
-        npc: "Policy Director Sorrel"
+        npc: "Policy Officer Sedge"
         face_target: "tree_farm_centre"
 
       - type: WAIT
@@ -327,11 +327,11 @@ routines:
         pause_ticks: 90
 
       - type: EMOTE
-        npc: "Policy Director Sorrel"
+        npc: "Policy Officer Sedge"
         emote: THINKING
 
       - type: SAY
-        npc: "Policy Director Sorrel"
+        npc: "Policy Officer Sedge"
         message: "I've drafted a 34-page arboricultural assessment. Key finding: the trees are trees. Further study recommended."
         pause_ticks: 90
 
@@ -343,7 +343,7 @@ routines:
             message: "Overall assessment: excellent. I'm filing a commendation for the oaks."
           - speaker: "Recycling Evangelist Bramble"
             message: "Are the fallen leaves being composted or are they just LYING there?"
-          - speaker: "Policy Director Sorrel"
+          - speaker: "Policy Officer Sedge"
             message: "Page 28 of my assessment covers fallen leaf management. Sub-section 7c: Leaf Fate Determination."
           - speaker: "Recycling Evangelist Bramble"
             message: "There's a fallen leaf RIGHT THERE. I'm composting it now. Don't anyone stop me."
@@ -378,7 +378,7 @@ routines:
         speed: WALK
 
       - type: MOVE_TO
-        npc: "Policy Director Sorrel"
+        npc: "Policy Officer Sedge"
         location: "council_chamber"
         speed: WALK
 
@@ -394,7 +394,7 @@ routines:
     required_npcs:
       - "Councillor Wheatgrass"
       - "Recycling Evangelist Bramble"
-      - "Policy Director Sorrel"
+      - "Policy Officer Sedge"
       - "Treasurer Daisy"
     duration_ticks: 4800
     cooldown_ticks: 24000   # 20-minute cooldown
@@ -428,7 +428,7 @@ routines:
 
       # — Audience Takes Position —
       - type: MOVE_TO
-        npc: "Policy Director Sorrel"
+        npc: "Policy Officer Sedge"
         location: "debate_audience_1"
         speed: WALK
 
@@ -447,7 +447,7 @@ routines:
         face_target: "Councillor Wheatgrass"
 
       - type: TURN_FACE
-        npc: "Policy Director Sorrel"
+        npc: "Policy Officer Sedge"
         face_target: "debate_podium_a"
 
       - type: TURN_FACE
@@ -488,7 +488,7 @@ routines:
 
       # — Audience Reacts —
       - type: EMOTE
-        npc: "Policy Director Sorrel"
+        npc: "Policy Officer Sedge"
         emote: GASP
 
       - type: EMOTE
@@ -507,7 +507,7 @@ routines:
             message: "Cobblestone! You always bring it back to cobblestone!"
           - speaker: "Recycling Evangelist Bramble"
             message: "Because cobblestone is §lthe enemy§r!"
-          - speaker: "Policy Director Sorrel"
+          - speaker: "Policy Officer Sedge"
             message: "Point of information — I've pre-drafted the gala agenda. It has 61 items."
           - speaker: "Treasurer Daisy"
             message: "The budget for 61 agenda items and canapés is... §cnot acceptable§7, financially."
@@ -557,14 +557,14 @@ routines:
             message: "I agreed to recycled invitations! Not the whole gala!"
           - speaker: "Councillor Wheatgrass"
             message: "The minutes will be §o ambiguous§r§7 on this point."
-          - speaker: "Policy Director Sorrel"
+          - speaker: "Policy Officer Sedge"
             message: "I've already updated the agenda. Item 62: Bramble's Formal Agreement."
           - speaker: "Recycling Evangelist Bramble"
             message: "I OBJECT to Item 62 of the agenda of a gala I did not agree to attend!"
 
       # — Audience Climax —
       - type: EMOTE
-        npc: "Policy Director Sorrel"
+        npc: "Policy Officer Sedge"
         emote: APPLAUD
 
       - type: EMOTE
@@ -616,7 +616,7 @@ routines:
         speed: WALK
 
       - type: MOVE_TO
-        npc: "Policy Director Sorrel"
+        npc: "Policy Officer Sedge"
         location: "council_chamber"
         speed: WALK
 

@@ -11,6 +11,7 @@ import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.bukkit.scheduler.BukkitTask;
 import uk.greenparty.GreenPartyPlugin;
+import uk.greenparty.util.AtomicFileWriter;
 
 import java.io.*;
 import java.lang.reflect.Type;
@@ -102,7 +103,7 @@ public class ViolationManager {
                     } catch (IllegalArgumentException ignored) {}
                 }
             }
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             plugin.getLogger().severe("[Violations] Failed to load data: " + e.getMessage());
         }
 
@@ -114,7 +115,7 @@ public class ViolationManager {
         for (Map.Entry<UUID, Integer> e : violations.entrySet()) {
             raw.put(e.getKey().toString(), e.getValue());
         }
-        try (Writer w = new FileWriter(dataFile)) {
+        try (Writer w = new AtomicFileWriter(dataFile)) {
             gson.toJson(raw, w);
         } catch (IOException e) {
             plugin.getLogger().severe("[Violations] Failed to save: " + e.getMessage());
@@ -168,6 +169,11 @@ public class ViolationManager {
         UUID uuid = player.getUniqueId();
         int newCount = violations.merge(uuid, 1, Integer::sum);
 
+        // Environmental crime hurts the planet (the vitality bar otherwise only ever rose)
+        if (plugin.getEnvironmentEffects() != null) {
+            plugin.getEnvironmentEffects().decreasePlanetVitality(0.01);
+        }
+
         // Actionbar notification
         String actionBar = "§c⚠ VIOLATION #" + newCount + " §7— §c-" + fineAmount + " GC §7| " + reason;
         player.sendActionBar(LegacyComponentSerializer.legacySection().deserialize(actionBar));
@@ -199,6 +205,7 @@ public class ViolationManager {
                     World verdant = plugin.getDimensionManager().getVerdantWorld();
                     if (verdant != null) {
                         Location spawn = verdant.getSpawnLocation().clone();
+                        if (spawn.getY() < 50) spawn.setY(57); // same safe surface Y as DimensionManager
                         player.teleport(spawn);
                         player.sendMessage("§7§o(You have been relocated to spawn pending your Green Credits debt resolution.)");
                     }

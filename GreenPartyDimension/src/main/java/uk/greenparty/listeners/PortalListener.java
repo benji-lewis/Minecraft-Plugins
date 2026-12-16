@@ -6,6 +6,8 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.*;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.inventory.EquipmentSlot;
 import uk.greenparty.GreenPartyPlugin;
 
 import java.util.*;
@@ -64,6 +66,8 @@ public class PortalListener implements Listener {
     @EventHandler
     public void onPlayerInteract(PlayerInteractEvent event) {
         if (event.getAction() != Action.RIGHT_CLICK_BLOCK) return;
+        if (event.getHand() != EquipmentSlot.HAND) return; // fires once per hand
+        if (!plugin.getConfig().getBoolean("portal.enabled", true)) return;
         Player player = event.getPlayer();
         Block clickedBlock = event.getClickedBlock();
         if (clickedBlock == null) return;
@@ -74,6 +78,11 @@ public class PortalListener implements Listener {
         Material inHand = player.getInventory().getItemInMainHand().getType();
         if (!PORTAL_ACTIVATORS.contains(inHand)) return;
 
+        if (plugin.getConfig().getBoolean("portal.require-permission", false)
+            && !player.hasPermission("greenparty.teleport")) {
+            return;
+        }
+
         // Check cooldown
         Long lastUse = portalCooldowns.get(player.getUniqueId());
         if (lastUse != null && System.currentTimeMillis() - lastUse < PORTAL_COOLDOWN_MS) return;
@@ -81,6 +90,12 @@ public class PortalListener implements Listener {
 
         // Check if they're already in the Verdant Utopia
         if (plugin.getDimensionManager().isVerdantWorld(player.getWorld())) {
+            // Conscripts cannot walk out through a portal any more than via /greenparty leave
+            if (plugin.isConscripted(player)) {
+                player.sendMessage("§c§l[Green Council] §r§cThe portal refuses to open. §7Motion 48a: Involuntary Membership applies.");
+                event.setCancelled(true);
+                return;
+            }
             // Send them back
             player.sendMessage("§2[Green Portal] §7Returning to the overworld... §8(Don't forget your values)");
             plugin.getDimensionManager().teleportToOverworld(player);
@@ -94,6 +109,16 @@ public class PortalListener implements Listener {
         }
 
         event.setCancelled(true);
+    }
+
+    /**
+     * Drops the portal cooldown entry of a player who leaves, so the map cannot grow forever.
+     *
+     * @param event the quit event
+     */
+    @EventHandler
+    public void onPlayerQuit(PlayerQuitEvent event) {
+        portalCooldowns.remove(event.getPlayer().getUniqueId());
     }
 
     private void spawnPortalEffects(Location loc) {

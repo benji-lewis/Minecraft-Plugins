@@ -19,20 +19,30 @@ import uk.co.xfour.furniture.modules.Module;
  * Handles the /furniture command interactions.
  */
 public final class FurnitureCommand implements CommandExecutor, TabCompleter {
+    /**
+     * Permission required for the {@code reload} and {@code give} subcommands.
+     */
+    public static final String ADMIN_PERMISSION = "furniture.admin";
+
     private final JavaPlugin plugin;
     private final List<Module> modules;
     private final FurnitureItemFactory itemFactory;
+    private final Runnable reloadAction;
 
     /**
      * Creates a new furniture command handler.
      *
      * @param plugin the owning plugin
      * @param modules the configured modules
+     * @param itemFactory the item factory holding the loaded furniture definitions
+     * @param reloadAction the action that reloads and re-applies the plugin configuration
      */
-    public FurnitureCommand(JavaPlugin plugin, List<Module> modules, FurnitureItemFactory itemFactory) {
+    public FurnitureCommand(JavaPlugin plugin, List<Module> modules, FurnitureItemFactory itemFactory,
+                            Runnable reloadAction) {
         this.plugin = plugin;
         this.modules = new ArrayList<>(modules);
         this.itemFactory = itemFactory;
+        this.reloadAction = reloadAction;
     }
 
     @Override
@@ -42,11 +52,17 @@ public final class FurnitureCommand implements CommandExecutor, TabCompleter {
             return true;
         }
         if ("reload".equalsIgnoreCase(args[0])) {
-            plugin.reloadConfig();
+            if (!checkAdmin(sender)) {
+                return true;
+            }
+            reloadAction.run();
             sender.sendMessage("Furniture configuration reloaded.");
             return true;
         }
         if ("give".equalsIgnoreCase(args[0])) {
+            if (!checkAdmin(sender)) {
+                return true;
+            }
             handleGive(sender, label, args);
             return true;
         }
@@ -56,10 +72,15 @@ public final class FurnitureCommand implements CommandExecutor, TabCompleter {
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
+        boolean admin = sender.hasPermission(ADMIN_PERMISSION);
         if (args.length == 1) {
-            return List.of("status", "reload", "give").stream()
+            List<String> subcommands = admin ? List.of("status", "reload", "give") : List.of("status");
+            return subcommands.stream()
                     .filter(option -> option.startsWith(args[0].toLowerCase(Locale.ROOT)))
                     .collect(Collectors.toList());
+        }
+        if (!admin) {
+            return List.of();
         }
         if (args.length == 2 && "give".equalsIgnoreCase(args[0])) {
             List<String> options = new ArrayList<>();
@@ -72,14 +93,21 @@ public final class FurnitureCommand implements CommandExecutor, TabCompleter {
                     .collect(Collectors.toList());
         }
         if (args.length == 3 && "give".equalsIgnoreCase(args[0])) {
-            if (Bukkit.getOnlinePlayers().stream()
-                    .anyMatch(player -> player.getName().equalsIgnoreCase(args[1]))) {
+            if (Bukkit.getPlayerExact(args[1]) != null) {
                 return getItemKeys().stream()
                         .filter(option -> option.startsWith(args[2].toLowerCase(Locale.ROOT)))
                         .collect(Collectors.toList());
             }
         }
         return List.of();
+    }
+
+    private boolean checkAdmin(CommandSender sender) {
+        if (sender.hasPermission(ADMIN_PERMISSION)) {
+            return true;
+        }
+        sender.sendMessage("You do not have permission to do that.");
+        return false;
     }
 
     private void sendStatus(CommandSender sender) {
@@ -93,8 +121,7 @@ public final class FurnitureCommand implements CommandExecutor, TabCompleter {
             if ("tuning".equals(key)) {
                 continue;
             }
-            boolean enabled = plugin.getConfig().getBoolean("modules." + key + ".enabled", true);
-            sender.sendMessage("- " + key + ": " + (enabled ? "enabled" : "disabled"));
+            sender.sendMessage("- " + key + ": " + (itemFactory.isModuleEnabled(key) ? "enabled" : "disabled"));
         }
         sender.sendMessage("Loaded module count: " + modules.size());
     }
@@ -106,12 +133,14 @@ public final class FurnitureCommand implements CommandExecutor, TabCompleter {
         }
         Player target = null;
         int itemIndex = 1;
-        if (args.length >= 3) {
-            Player resolved = Bukkit.getPlayer(args[1]);
-            if (resolved != null) {
-                target = resolved;
-                itemIndex = 2;
+        // A leading item key always means "give to myself", even if the name also matches a player.
+        if (args.length >= 3 && itemFactory.getDefinition(args[1]) == null) {
+            target = Bukkit.getPlayerExact(args[1]);
+            if (target == null) {
+                sender.sendMessage("Player " + args[1] + " is not online.");
+                return;
             }
+            itemIndex = 2;
         }
         if (target == null) {
             if (sender instanceof Player player) {
@@ -121,7 +150,7 @@ public final class FurnitureCommand implements CommandExecutor, TabCompleter {
                 return;
             }
         }
-        FurnitureItemDefinition definition = getDefinition(args[itemIndex]);
+        FurnitureItemDefinition definition = itemFactory.getDefinition(args[itemIndex]);
         if (definition == null) {
             sender.sendMessage("Unknown furniture item. Available: " + String.join(", ", getItemKeys()));
             return;
@@ -129,40 +158,29 @@ public final class FurnitureCommand implements CommandExecutor, TabCompleter {
         int amount = 1;
         int amountIndex = itemIndex + 1;
         if (args.length > amountIndex) {
-            try {
-                amount = Integer.parseInt(args[amountIndex]);
-            } catch (NumberFormatException ex) {
-                sender.sendMessage("Amount must be a whole number.");
+            amount = FurnitureRegistry.parseGiveAmount(args[amountIndex]);
+            if (amount < 1) {
+                sender.sendMessage("Amount must be a whole number between 1 and "
+                        + FurnitureRegistry.MAX_GIVE_AMOUNT + ".");
                 return;
             }
         }
-        if (amount <= 0) {
-            sender.sendMessage("Amount must be at least 1.");
-            return;
+        ItemStack template = itemFactory.createItem(definition);
+        for (int stackSize : FurnitureRegistry.splitIntoStacks(amount, template.getMaxStackSize())) {
+            ItemStack stack = template.clone();
+            stack.setAmount(stackSize);
+            for (ItemStack remaining : target.getInventory().addItem(stack).values()) {
+                target.getWorld().dropItemNaturally(target.getLocation(), remaining);
+            }
         }
-        ItemStack item = itemFactory.createItem(definition);
-        item.setAmount(amount);
-        Player dropTarget = target;
-        target.getInventory().addItem(item).values()
-                .forEach(remaining -> dropTarget.getWorld().dropItemNaturally(dropTarget.getLocation(), remaining));
         sender.sendMessage("Gave " + amount + " " + definition.displayName() + " to " + target.getName() + ".");
         if (!sender.equals(target)) {
             target.sendMessage("You received " + amount + " " + definition.displayName() + ".");
         }
     }
 
-    private FurnitureItemDefinition getDefinition(String key) {
-        String normalized = key.toLowerCase(Locale.ROOT);
-        for (FurnitureItemDefinition definition : itemFactory.loadDefinitions()) {
-            if (definition.key().equalsIgnoreCase(normalized)) {
-                return definition;
-            }
-        }
-        return null;
-    }
-
     private List<String> getItemKeys() {
-        return itemFactory.loadDefinitions().stream()
+        return itemFactory.getDefinitions().stream()
                 .map(FurnitureItemDefinition::key)
                 .sorted()
                 .collect(Collectors.toList());

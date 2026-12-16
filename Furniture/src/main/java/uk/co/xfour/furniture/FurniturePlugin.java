@@ -20,13 +20,16 @@ import uk.co.xfour.furniture.modules.TablesModule;
  */
 public final class FurniturePlugin extends JavaPlugin {
     private final List<Module> modules = new ArrayList<>();
+    private FurnitureItemFactory itemFactory;
+    private FurnitureRecipeRegistry recipeRegistry;
 
     @Override
     public void onEnable() {
         saveDefaultConfig();
 
-        FurnitureItemFactory itemFactory = new FurnitureItemFactory(this);
-        new FurnitureRecipeRegistry(this, itemFactory).registerRecipes(itemFactory.loadDefinitions());
+        itemFactory = new FurnitureItemFactory(this);
+        recipeRegistry = new FurnitureRecipeRegistry(this, itemFactory);
+        recipeRegistry.registerRecipes(itemFactory.loadDefinitions());
         getServer().getPluginManager().registerEvents(new FurnitureListener(this, itemFactory), this);
 
         modules.add(new SeatingModule(this));
@@ -41,7 +44,8 @@ public final class FurniturePlugin extends JavaPlugin {
 
         PluginCommand command = getCommand("furniture");
         if (command != null) {
-            FurnitureCommand furnitureCommand = new FurnitureCommand(this, modules, itemFactory);
+            FurnitureCommand furnitureCommand = new FurnitureCommand(this, modules, itemFactory,
+                    this::reloadFurniture);
             command.setExecutor(furnitureCommand);
             command.setTabCompleter(furnitureCommand);
         }
@@ -58,6 +62,26 @@ public final class FurniturePlugin extends JavaPlugin {
         for (Module module : modules) {
             module.stop();
         }
+        modules.clear();
+        if (recipeRegistry != null) {
+            recipeRegistry.unregisterRecipes();
+        }
         getLogger().info("Furniture modules stopped.");
+    }
+
+    /**
+     * Reloads {@code config.yml} and applies it: item definitions are rebuilt, crafting recipes are re-registered
+     * and every module is restarted so that module toggles take effect.
+     */
+    public void reloadFurniture() {
+        reloadConfig();
+        for (Module module : modules) {
+            module.stop();
+        }
+        recipeRegistry.registerRecipes(itemFactory.loadDefinitions());
+        getServer().updateRecipes();
+        for (Module module : modules) {
+            module.start();
+        }
     }
 }

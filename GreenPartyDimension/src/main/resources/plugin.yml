@@ -54,18 +54,22 @@ commands:
   leaderboard:
     description: View top 10 rankings in a category
     usage: /leaderboard <green_credits|eco_score|trees_planted|quests_completed|violations>
+    permission: greenparty.leaderboard
     aliases: [lb, boards, rankings]
   cosmetics:
     description: Manage your cosmetic rewards
     usage: /cosmetics <list|equip <id>|unequip <id>|check>
+    permission: greenparty.cosmetics
     aliases: [cosmetic, cos]
   structure:
     description: View structure information
     usage: /structure <list|info <name>|rebuild <name>|rebuild-all|regenerate>
+    permission: greenparty.structure
     aliases: [structures, str]
   progress:
     description: Monthly progression and seasonal bonuses
     usage: /progress <monthly|seasonal>
+    permission: greenparty.progress
     aliases: [progression, prog]
   location:
     description: Inspect the routine LocationRegistry
@@ -76,6 +80,11 @@ permissions:
   greenparty.admin:
     description: Administrative access to the Green Party plugin
     default: op
+    children:
+      greenparty.credits.give: true
+      greenparty.violations.check: true
+      greenparty.structure.rebuild: true
+      greenparty.council: true
   greenparty.use:
     description: Allows use of Green Party features
     default: true

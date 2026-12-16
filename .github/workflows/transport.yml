@@ -30,6 +30,7 @@ jobs:
         with:
           name: transport-jar
           path: Transport/target/transport-${{ env.PLUGIN_VERSION }}.jar
+          if-no-files-found: error
 
   deploy-testing:
     runs-on: ubuntu-latest
@@ -43,8 +44,7 @@ jobs:
         with:
           name: transport-jar
           path: dist
-      - name: Remove previous deployment jar
-        run: rm -f dist/transport.jar
+      # The jar is uploaded to a fixed remote file name, so it overwrites the previously deployed version.
       - name: Upload jar to testing server
         uses: Dylan700/sftp-upload-action@latest
         with:
@@ -66,8 +66,7 @@ jobs:
         with:
           name: transport-jar
           path: dist
-      - name: Remove previous deployment jar
-        run: rm -f dist/transport.jar
+      # The jar is uploaded to a fixed remote file name, so it overwrites the previously deployed version.
       - name: Upload jar to production server
         uses: Dylan700/sftp-upload-action@latest
         with:

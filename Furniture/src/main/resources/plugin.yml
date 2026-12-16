@@ -9,3 +9,7 @@ commands:
   furniture:
     description: Manage the Furniture plugin modules.
     usage: /<command> <status|reload|give>
+permissions:
+  furniture.admin:
+    description: Allows reloading the Furniture configuration and giving furniture items.
+    default: op

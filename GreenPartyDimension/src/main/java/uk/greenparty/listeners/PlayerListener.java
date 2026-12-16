@@ -9,6 +9,7 @@ import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.EntityPickupItemEvent;
 import org.bukkit.event.player.*;
+import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 import uk.greenparty.GreenPartyPlugin;
@@ -56,9 +57,6 @@ public class PlayerListener implements Listener {
     // Cooldown tracking to avoid spamming players
     private final Map<UUID, Long> lastMessageTime = new HashMap<>();
     private static final long MESSAGE_COOLDOWN_MS = 30_000L; // 30 seconds
-
-    // Track which players have had recycling bins spawned for their session
-    private boolean binsSpawned = false;
 
     private static final String[] GREEN_TIPS = {
         "§8[§2Green Tip§8] §7Did you know? The Verdant Utopia produces zero carbon. Because it's virtual. Still counts.",
@@ -115,7 +113,15 @@ public class PlayerListener implements Listener {
             isKidnaped = true;
         }
 
+        boolean inDimension = plugin.getDimensionManager().isVerdantWorld(player.getWorld());
+
         if (isKidnaped) {
+            // Logging in while already inside the dimension fires no world-change event.
+            // Conscripts never leave, so without this they would find the dimension without
+            // councillors or recycling bins after every restart.
+            if (inDimension) {
+                populateDimension(player);
+            }
             Bukkit.getScheduler().runTaskLater(plugin, () -> {
                 if (player.isOnline()) {
                     plugin.getAchievementManager().recordKidnap(player);
@@ -126,7 +132,7 @@ public class PlayerListener implements Listener {
         }
 
         // Normal join
-        if (plugin.getDimensionManager().isVerdantWorld(player.getWorld())) {
+        if (inDimension) {
             handleEnterDimension(player);
         }
 
@@ -136,6 +142,26 @@ public class PlayerListener implements Listener {
                 player.sendMessage("§7Or type §a/greenparty teleport§7 to visit directly. The council is expecting you. Sort of.");
             }
         }, 60L);
+    }
+
+    /**
+     * Prefixes chat messages with the sender's equipped cosmetic title. Titles could be
+     * equipped before but were never shown anywhere.
+     *
+     * @param event the (asynchronous) chat event
+     */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onChat(io.papermc.paper.event.player.AsyncChatEvent event) {
+        String prefix = plugin.getCosmeticsManager().getChatPrefix(event.getPlayer().getUniqueId());
+        if (prefix.isEmpty()) return;
+
+        net.kyori.adventure.text.Component title =
+            net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.legacySection().deserialize(prefix);
+        io.papermc.paper.chat.ChatRenderer original = event.renderer();
+        event.renderer((source, sourceDisplayName, message, viewer) ->
+            net.kyori.adventure.text.Component.empty()
+                .append(title)
+                .append(original.render(source, sourceDisplayName, message, viewer)));
     }
 
     @EventHandler
@@ -148,19 +174,15 @@ public class PlayerListener implements Listener {
         // Phase 4
         plugin.getCosmeticsManager().onPlayerQuit(player);
         plugin.getEnvironmentEffects().onPlayerQuit(player);
+        lastMessageTime.remove(player.getUniqueId());
+        plugin.getHecklerManager().onPlayerQuit(player);
     }
 
     @EventHandler(priority = EventPriority.HIGH)
     public void onPlayerRespawn(PlayerRespawnEvent event) {
         Player player = event.getPlayer();
 
-        boolean isKidnapped = plugin.isKidnapped(player.getUniqueId());
-        if (!isKidnapped) {
-            isKidnapped = !plugin.getKidnapTargets().isEmpty()
-                && plugin.getKidnapTargets().contains(player.getName().toLowerCase());
-        }
-
-        if (isKidnapped) {
+        if (plugin.isConscripted(player)) {
             World verdantWorld = plugin.getDimensionManager().getVerdantWorld();
             if (verdantWorld == null) {
                 plugin.getDimensionManager().initialiseDimension();
@@ -254,21 +276,7 @@ public class PlayerListener implements Listener {
     }
 
     private void handleEnterDimension(Player player) {
-        World world = plugin.getDimensionManager().getVerdantWorld();
-        if (world != null) {
-            boolean hasNpcs = world.getEntitiesByClass(Villager.class).stream()
-                .anyMatch(e -> e.hasMetadata("greenparty_npc"));
-            if (!hasNpcs) {
-                plugin.getNpcManager().spawnCouncilNpcs(world);
-                plugin.getLogger().info("Spawned Green Council NPCs for player " + player.getName());
-            }
-
-            // Spawn recycling bins (once per server session)
-            if (!binsSpawned) {
-                plugin.getRecyclingManager().spawnBins(world);
-                binsSpawned = true;
-            }
-        }
+        populateDimension(player);
 
         plugin.getQuestManager().assignQuests(player);
         plugin.getAchievementManager().recordCouncilMeeting(player);
@@ -281,6 +289,24 @@ public class PlayerListener implements Listener {
         }, 100L);
     }
 
+    /**
+     * Makes sure the dimension's councillors and recycling bins exist. Idempotent.
+     */
+    private void populateDimension(Player player) {
+        World world = plugin.getDimensionManager().getVerdantWorld();
+        if (world != null) {
+            // Spawns whichever councillors are missing this session and clears out any left
+            // over from a previous one (idempotent).
+            int spawned = plugin.getNpcManager().ensureCouncilSpawned(world);
+            if (spawned > 0) {
+                plugin.getLogger().info("Spawned " + spawned + " Green Council NPC(s) for player " + player.getName());
+            }
+
+            // Spawn / re-adopt recycling bins (no-op after the first call each session)
+            plugin.getRecyclingManager().spawnBins(world);
+        }
+    }
+
     private void handleLeaveDimension(Player player) {
         String leaveMsg = plugin.getConfig().getString("messages.leave",
             "§2You have left the Verdant Utopia. §7The dimension misses you already.");
@@ -289,7 +315,7 @@ public class PlayerListener implements Listener {
 
     // ─── Block Events ─────────────────────────────────────────────────────────
 
-    @EventHandler
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onBlockBreak(BlockBreakEvent event) {
         Player player = event.getPlayer();
         if (!plugin.getDimensionManager().isVerdantWorld(player.getWorld())) return;
@@ -332,7 +358,7 @@ public class PlayerListener implements Listener {
         plugin.getHecklerManager().onBlockBreak(player, type);
     }
 
-    @EventHandler
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onBlockPlace(BlockPlaceEvent event) {
         Player player = event.getPlayer();
         if (!plugin.getDimensionManager().isVerdantWorld(player.getWorld())) return;
@@ -411,7 +437,7 @@ public class PlayerListener implements Listener {
     /**
      * When a player throws (drops) an item, check if it lands near a recycling bin.
      */
-    @EventHandler
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onPlayerDropItem(PlayerDropItemEvent event) {
         Player player = event.getPlayer();
         if (!plugin.getDimensionManager().isVerdantWorld(player.getWorld())) return;
@@ -422,6 +448,7 @@ public class PlayerListener implements Listener {
         // Check immediately and again in 5 ticks (to let physics settle)
         Bukkit.getScheduler().runTaskLater(plugin, () -> {
             if (!droppedItem.isValid() || droppedItem.isDead()) return;
+            if (!player.isOnline()) return;
 
             Entity bin = plugin.getRecyclingManager().getNearbyBin(droppedItem.getLocation(), range);
             if (bin != null) {
@@ -434,6 +461,9 @@ public class PlayerListener implements Listener {
 
     @EventHandler
     public void onPlayerInteract(PlayerInteractEntityEvent event) {
+        // The event fires once per hand; only react to the main hand or every click would
+        // print the dialogue twice and count double towards quests.
+        if (event.getHand() != EquipmentSlot.HAND) return;
         if (!(event.getRightClicked() instanceof Villager)) return;
         Entity entity = event.getRightClicked();
         Player player = event.getPlayer();
@@ -468,7 +498,7 @@ public class PlayerListener implements Listener {
 
     // ─── Item Pickup ──────────────────────────────────────────────────────────
 
-    @EventHandler
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onPlayerPickupItem(EntityPickupItemEvent event) {
         if (!(event.getEntity() instanceof Player player)) return;
         if (!plugin.getDimensionManager().isVerdantWorld(player.getWorld())) return;

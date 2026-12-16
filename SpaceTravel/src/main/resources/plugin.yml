@@ -9,3 +9,7 @@ commands:
   spacetravel:
     description: Manage the SpaceTravel plugin modules.
     usage: /<command> <status|reload|give>
+permissions:
+  spacetravel.admin:
+    description: Allows reloading the SpaceTravel configuration and giving SpaceTravel items.
+    default: op

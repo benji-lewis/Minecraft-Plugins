@@ -100,24 +100,55 @@ public class NPCScheduleManager {
         ZONE_ARRIVAL_MSG.put("Recycling Centre",   "§2The Council is at the Recycling Centre. Evening waste processing commenced.");
     }
 
+    /** Number of schedule slots in one 24000-tick day. */
+    static final int SLOTS_PER_DAY = 12;
+
+    /** Length of one schedule slot in ticks. */
+    static final long TICKS_PER_SLOT = 2000L;
+
+    /** Blocks moved per movement tick (config: npc-schedule.movement-speed). */
+    private final double movementSpeed;
+
     public NPCScheduleManager(GreenPartyPlugin plugin) {
         this.plugin = plugin;
+
+        double configuredSpeed = plugin.getConfig().getDouble("npc-schedule.movement-speed", 0.22);
+        this.movementSpeed = (configuredSpeed > 0 && configuredSpeed <= 2.0) ? configuredSpeed : 0.22;
+
+        if (!plugin.getConfig().getBoolean("npc-schedule.enabled", true)) {
+            plugin.getLogger().info("[NPC Schedule] Disabled in config — councillors will stay where they are.");
+            return;
+        }
 
         // NPC movement tick (every 4 ticks = ~0.2s for smooth movement)
         movementTask = Bukkit.getScheduler().runTaskTimer(plugin, this::tickMovement, 20L, 4L);
 
-        // Schedule check every 30 seconds (reassign zones based on in-game time)
-        scheduleTask = Bukkit.getScheduler().runTaskTimer(plugin, this::updateSchedules, 20L * 30, 20L * 30);
+        // Schedule check (reassign zones based on elapsed world time)
+        long interval = Math.max(20L, plugin.getConfig().getLong("npc-schedule.update-interval-ticks", 600L));
+        scheduleTask = Bukkit.getScheduler().runTaskTimer(plugin, this::updateSchedules, interval, interval);
+    }
+
+    /**
+     * Maps an absolute world game time to one of the {@value #SLOTS_PER_DAY} schedule slots.
+     *
+     * <p>The schedule is driven by {@link World#getGameTime()} rather than the time of day:
+     * the Verdant Utopia freezes its daylight cycle at noon, so the time of day never changes
+     * and the councillors would otherwise be stuck in a single slot forever.</p>
+     *
+     * @param gameTime absolute game time in ticks (may be any value, including negative)
+     * @return the slot index, {@code 0} to {@code SLOTS_PER_DAY - 1}
+     */
+    public static int hourSlot(long gameTime) {
+        return (int) Math.floorMod(Math.floorDiv(gameTime, TICKS_PER_SLOT), (long) SLOTS_PER_DAY);
     }
 
     // ─── Zone & Schedule Logic ────────────────────────────────────────────────
 
     private void updateSchedules() {
         World world = plugin.getDimensionManager().getVerdantWorld();
-        if (world == null) return;
+        if (world == null || world.getPlayers().isEmpty()) return; // nobody to perform for
 
-        long time = world.getTime(); // 0-24000
-        int hourSlot = (int)(time / 2000) % 12; // 12 slots of 2000 ticks each
+        int hourSlot = hourSlot(world.getGameTime());
 
         List<Entity> npcs = getNpcs(world);
         for (Entity npc : npcs) {
@@ -146,7 +177,9 @@ public class NPCScheduleManager {
 
     private void tickMovement() {
         World world = plugin.getDimensionManager().getVerdantWorld();
-        if (world == null) return;
+        // With nobody in the dimension there is no point shuffling NPCs around (and loading
+        // terrain to do it).
+        if (world == null || world.getPlayers().isEmpty()) return;
 
         List<Entity> npcs = getNpcs(world);
         for (Entity npc : npcs) {
@@ -189,7 +222,7 @@ public class NPCScheduleManager {
             double magnitude = Math.sqrt(dx * dx + dz * dz);
 
             if (magnitude > 0) {
-                double speed = 0.22;
+                double speed = movementSpeed;
                 double newX = current.getX() + (dx / magnitude) * speed;
                 double newZ = current.getZ() + (dz / magnitude) * speed;
 
@@ -198,8 +231,15 @@ public class NPCScheduleManager {
 
                 Location newLoc = new Location(world, newX, current.getY(), newZ, yaw, 0);
 
-                // Ensure on ground
-                int blockY = world.getHighestBlockYAt((int)newX, (int)newZ);
+                // Never force-load (or generate) a chunk just to walk an NPC into it —
+                // the NPC would be unloaded with it and vanish until someone walks over.
+                int blockX = newLoc.getBlockX();
+                int blockZ = newLoc.getBlockZ();
+                if (!world.isChunkLoaded(blockX >> 4, blockZ >> 4)) continue;
+
+                // Ensure on ground (block coordinates are floored, not truncated, so the
+                // right column is sampled at negative coordinates too)
+                int blockY = world.getHighestBlockYAt(blockX, blockZ);
                 newLoc.setY(blockY + 1);
 
                 npc.teleport(newLoc);
@@ -212,7 +252,7 @@ public class NPCScheduleManager {
         if (world == null) return;
 
         for (Player player : world.getPlayers()) {
-            if (player.getLocation().distance(npcLoc) < 5.0) {
+            if (player.getLocation().distanceSquared(npcLoc) < 25.0) {
                 // Random chance to greet (don't spam every tick)
                 if (random.nextInt(600) != 0) continue; // ~once per 30s at 20tps
 
@@ -273,14 +313,12 @@ public class NPCScheduleManager {
         String assignedZone = npcZone.getOrDefault(npcName, "§7Unknown (probably lost)");
 
         // Determine if in transit or arrived
-        boolean arrived = target == null || loc.distance(target) < 2.0;
+        boolean arrived = target == null || loc.getWorld() != target.getWorld() || loc.distance(target) < 2.0;
         String statusStr = arrived
             ? "§aArrived"
             : "§eIn transit → §7" + assignedZone;
 
-        World w = plugin.getDimensionManager().getVerdantWorld();
-        long time = w != null ? w.getTime() : 0;
-        int hourSlot = (int)(time / 2000) % 12;
+        int hourSlot = hourSlot(world.getGameTime());
 
         player.sendMessage("§2§l===== NPC Info =====");
         player.sendMessage("§aName: §7" + npcName);
@@ -318,8 +356,8 @@ public class NPCScheduleManager {
 
     private List<Entity> getNpcs(World world) {
         List<Entity> result = new ArrayList<>();
-        for (Entity e : world.getEntities()) {
-            if (e.getType() == EntityType.VILLAGER && e.hasMetadata("greenparty_npc")) {
+        for (Entity e : world.getEntitiesByClass(Villager.class)) {
+            if (e.hasMetadata("greenparty_npc")) {
                 result.add(e);
             }
         }
