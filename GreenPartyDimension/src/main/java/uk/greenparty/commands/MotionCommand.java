@@ -187,8 +187,8 @@ public class MotionCommand implements CommandExecutor, TabCompleter {
         }
 
         MotionManager.ActiveMotion motion = plugin.getMotionManager().getCurrentMotion();
+        // cancelAll() stops the vote timer and discards the motion so a new one can be raised
         plugin.getMotionManager().cancelAll();
-        // Force field — set to null via cancelAll
         player.sendMessage("§c[Motion] §7Motion \"§c" + motion.getTitle() + "§7\" cancelled by admin.");
 
         // Broadcast

@@ -78,7 +78,8 @@ public class GreenCreditCommand implements CommandExecutor {
 
     private void handleGive(CommandSender sender, String[] args) {
         // /greencredit give <player> <amount>
-        if (!sender.hasPermission("greenparty.admin")) {
+        // greenparty.credits.give is the dedicated node declared in plugin.yml; it was never checked.
+        if (!sender.hasPermission("greenparty.admin") && !sender.hasPermission("greenparty.credits.give")) {
             sender.sendMessage("§c[Green Credits] §7Only council administrators may distribute Green Credits.");
             sender.sendMessage("§8(This prevents capitalism. The council is very serious about this.)");
             return;

@@ -1,7 +1,7 @@
 package uk.co.xfour.furniture;
 
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -69,8 +69,9 @@ public final class FurnitureItemFactory {
             Map.entry("mirror", FurniturePlacementStyle.WALL_DECOR));
 
     private final NamespacedKey namespacedKey;
+    private final NamespacedKey moduleNamespacedKey;
     private final JavaPlugin plugin;
-    private final Map<String, FurnitureItemDefinition> definitions = new HashMap<>();
+    private final Map<String, FurnitureItemDefinition> definitions = new LinkedHashMap<>();
 
     /**
      * Creates a new furniture item factory.
@@ -80,36 +81,71 @@ public final class FurnitureItemFactory {
     public FurnitureItemFactory(JavaPlugin plugin) {
         this.plugin = plugin;
         this.namespacedKey = new NamespacedKey(plugin, DATA_KEY);
+        this.moduleNamespacedKey = new NamespacedKey(plugin, "furniture-module");
     }
 
     /**
-     * Loads all furniture items defined in config.
+     * (Re)loads all furniture items defined in config and replaces the cached definitions.
+     *
+     * <p>Items of disabled modules are still loaded so that furniture which is already placed in the world can be
+     * recovered; use {@link #isModuleEnabled(String)} to decide whether an item may be crafted or placed. Item keys
+     * that are invalid, duplicated or beyond {@code modules.tuning.max-items-per-module} are skipped.</p>
      *
      * @return the item definitions
      */
     public List<FurnitureItemDefinition> loadDefinitions() {
-        List<FurnitureItemDefinition> definitions = new ArrayList<>();
         this.definitions.clear();
         ConfigurationSection modules = plugin.getConfig().getConfigurationSection("modules");
         if (modules == null) {
-            return definitions;
+            return List.of();
         }
+        int limit = FurnitureRegistry.normaliseLimit(
+                plugin.getConfig().getInt("modules.tuning.max-items-per-module", 24));
         for (String moduleKey : modules.getKeys(false)) {
             if ("tuning".equals(moduleKey)) {
                 continue;
             }
             FurnitureModuleType moduleType = FurnitureModuleType.fromKey(moduleKey);
             if (moduleType == null) {
+                plugin.getLogger().warning("Ignoring unknown furniture module '" + moduleKey + "'.");
                 continue;
             }
-            List<String> items = plugin.getConfig().getStringList("modules." + moduleKey + ".items");
+            List<String> items = FurnitureRegistry.limitItems(
+                    plugin.getConfig().getStringList("modules." + moduleKey + ".items"), limit);
             for (String itemKey : items) {
-                FurnitureItemDefinition definition = buildDefinition(itemKey, moduleType);
-                definitions.add(definition);
-                this.definitions.put(itemKey, definition);
+                if (!FurnitureRegistry.isValidItemKey(itemKey)) {
+                    plugin.getLogger().warning("Ignoring furniture item '" + itemKey + "' in module " + moduleKey
+                            + ": keys may only contain a-z, 0-9, '.', '_' and '-'.");
+                    continue;
+                }
+                if (this.definitions.containsKey(itemKey)) {
+                    plugin.getLogger().warning("Ignoring duplicate furniture item '" + itemKey + "' in module "
+                            + moduleKey + ".");
+                    continue;
+                }
+                this.definitions.put(itemKey, buildDefinition(itemKey, moduleType));
             }
         }
-        return definitions;
+        return getDefinitions();
+    }
+
+    /**
+     * Returns the definitions cached by the last call to {@link #loadDefinitions()}.
+     *
+     * @return an immutable copy of the loaded item definitions, in configuration order
+     */
+    public List<FurnitureItemDefinition> getDefinitions() {
+        return List.copyOf(definitions.values());
+    }
+
+    /**
+     * Checks whether a module is enabled in the configuration.
+     *
+     * @param moduleKey the module config key, for example {@code seating}
+     * @return true if the module is enabled
+     */
+    public boolean isModuleEnabled(String moduleKey) {
+        return plugin.getConfig().getBoolean("modules." + moduleKey + ".enabled", true);
     }
 
     /**
@@ -126,8 +162,7 @@ public final class FurnitureItemFactory {
             meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES);
             PersistentDataContainer container = meta.getPersistentDataContainer();
             container.set(namespacedKey, PersistentDataType.STRING, definition.key());
-            container.set(new NamespacedKey(plugin, "furniture-module"), PersistentDataType.STRING,
-                    definition.module().getKey());
+            container.set(moduleNamespacedKey, PersistentDataType.STRING, definition.module().getKey());
             item.setItemMeta(meta);
         }
         return item;
@@ -140,7 +175,10 @@ public final class FurnitureItemFactory {
      * @return the definition or null
      */
     public FurnitureItemDefinition getDefinition(String key) {
-        return definitions.get(key);
+        if (key == null) {
+            return null;
+        }
+        return definitions.get(key.toLowerCase(Locale.ROOT));
     }
 
     /**
@@ -174,32 +212,35 @@ public final class FurnitureItemFactory {
         if (meta == null) {
             return null;
         }
-        return meta.getPersistentDataContainer().get(new NamespacedKey(plugin, "furniture-module"),
-                PersistentDataType.STRING);
-    }
-
-    private String toDisplayName(String key) {
-        String[] parts = key.split("-");
-        StringBuilder builder = new StringBuilder();
-        for (String part : parts) {
-            if (part.isEmpty()) {
-                continue;
-            }
-            builder.append(part.substring(0, 1).toUpperCase(Locale.ROOT))
-                    .append(part.substring(1))
-                    .append(' ');
-        }
-        return builder.toString().trim();
+        return meta.getPersistentDataContainer().get(moduleNamespacedKey, PersistentDataType.STRING);
     }
 
     private FurnitureItemDefinition buildDefinition(String itemKey, FurnitureModuleType moduleType) {
-        String displayName = toDisplayName(itemKey);
-        ConfigurationSection itemSection = plugin.getConfig().getConfigurationSection(DEFAULT_ITEM_SECTION + "." + itemKey);
-        Material itemMaterial = resolveMaterial(itemSection, "item-material",
-                DEFAULT_MATERIALS.getOrDefault(itemKey, moduleType.getDisplayMaterial()));
+        String displayName = FurnitureRegistry.toDisplayName(itemKey);
+        ConfigurationSection itemSection =
+                plugin.getConfig().getConfigurationSection(DEFAULT_ITEM_SECTION + "." + itemKey);
+        Material defaultMaterial = DEFAULT_MATERIALS.getOrDefault(itemKey, moduleType.getDisplayMaterial());
+        Material itemMaterial = resolveMaterial(itemSection, "item-material", defaultMaterial);
+        if (itemMaterial.isAir() || !itemMaterial.isItem()) {
+            plugin.getLogger().warning("Material " + itemMaterial + " cannot be held as an item; furniture item "
+                    + itemKey + " uses " + defaultMaterial + " instead.");
+            itemMaterial = defaultMaterial;
+        }
         Material placedMaterial = resolveMaterial(itemSection, "place-material", itemMaterial);
         FurniturePlacementStyle placementStyle = resolvePlacementStyle(itemKey, itemSection);
-        return new FurnitureItemDefinition(itemKey, displayName, itemMaterial, placedMaterial, placementStyle, moduleType);
+        if (placementStyle == FurniturePlacementStyle.BLOCK && (placedMaterial.isAir() || !placedMaterial.isBlock())) {
+            Material fallback = itemMaterial.isBlock() ? itemMaterial : moduleType.getDisplayMaterial();
+            plugin.getLogger().warning("Material " + placedMaterial + " is not a placeable block; furniture item "
+                    + itemKey + " places " + fallback + " instead.");
+            placedMaterial = fallback;
+        } else if (placementStyle == FurniturePlacementStyle.WALL_DECOR
+                && (placedMaterial.isAir() || !placedMaterial.isItem())) {
+            plugin.getLogger().warning("Material " + placedMaterial + " cannot be shown as wall decor; furniture item "
+                    + itemKey + " shows " + itemMaterial + " instead.");
+            placedMaterial = itemMaterial;
+        }
+        return new FurnitureItemDefinition(itemKey, displayName, itemMaterial, placedMaterial, placementStyle,
+                moduleType);
     }
 
     private FurniturePlacementStyle resolvePlacementStyle(String itemKey, ConfigurationSection section) {

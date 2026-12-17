@@ -149,8 +149,9 @@ public class EcoScoreManager {
 
         // Planting a sapling → tree planting score
         if (name.contains("SAPLING") || name.equals("MANGROVE_PROPAGULE") || name.equals("BAMBOO")) {
+            // The trees-planted counter is incremented once, by PlayerListener; doing it
+            // here as well counted every sapling twice.
             addScore(player, pointsPlantTree);
-            plugin.getAchievementManager().incrementTreesPlanted(player);
         }
 
         // Placing a composter

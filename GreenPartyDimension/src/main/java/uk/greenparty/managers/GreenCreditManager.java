@@ -5,6 +5,7 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.reflect.TypeToken;
 import org.bukkit.entity.Player;
 import uk.greenparty.GreenPartyPlugin;
+import uk.greenparty.util.AtomicFileWriter;
 
 import java.io.*;
 import java.lang.reflect.Type;
@@ -66,7 +67,7 @@ public class GreenCreditManager {
                     } catch (IllegalArgumentException ignored) {}
                 }
             }
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             plugin.getLogger().severe("[GreenCredits] Failed to load data: " + e.getMessage());
         }
 
@@ -79,7 +80,7 @@ public class GreenCreditManager {
             raw.put(entry.getKey().toString(), entry.getValue());
         }
 
-        try (Writer writer = new FileWriter(dataFile)) {
+        try (Writer writer = new AtomicFileWriter(dataFile)) {
             gson.toJson(raw, writer);
         } catch (IOException e) {
             plugin.getLogger().severe("[GreenCredits] Failed to save data: " + e.getMessage());
@@ -102,8 +103,40 @@ public class GreenCreditManager {
         return creditBalances.getOrDefault(player.getUniqueId(), 0);
     }
 
+    /**
+     * Applies a seasonal multiplier to a credit award, rounding to the nearest credit and
+     * never reducing a positive award below 1.
+     *
+     * @param amount     the base amount (expected to be positive)
+     * @param multiplier the multiplier; values that are not finite or below 1 are ignored
+     * @return the amount to award
+     */
+    public static int applyMultiplier(int amount, double multiplier) {
+        if (amount <= 0) return amount;
+        if (Double.isNaN(multiplier) || Double.isInfinite(multiplier) || multiplier <= 1.0) return amount;
+        long boosted = Math.round(amount * multiplier);
+        return (int) Math.max(1, Math.min(Integer.MAX_VALUE, boosted));
+    }
+
+    /**
+     * Awards Green Credits to a player, applying any active seasonal bonus, and notifies them.
+     *
+     * @param player the recipient
+     * @param amount the base amount; non-positive amounts are ignored
+     * @param reason short description shown to the player
+     */
     public void addCredits(Player player, int amount, String reason) {
         if (amount <= 0) return;
+        // The seasonal bonus is announced server-wide by ProgressionManager; apply it here so
+        // the announced "bonus day" actually changes what players earn.
+        ProgressionManager progression = plugin.getProgressionManager();
+        if (progression != null) {
+            int boosted = applyMultiplier(amount, progression.getSeasonalMultiplier());
+            if (boosted != amount) {
+                reason = reason + ", seasonal bonus";
+                amount = boosted;
+            }
+        }
         UUID uuid = player.getUniqueId();
         int newBalance = creditBalances.getOrDefault(uuid, 0) + amount;
         creditBalances.put(uuid, newBalance);
@@ -116,6 +149,7 @@ public class GreenCreditManager {
 
     public boolean deductCredits(Player player, int amount) {
         UUID uuid = player.getUniqueId();
+        if (amount <= 0) return true; // nothing to deduct
         int current = creditBalances.getOrDefault(uuid, 0);
         if (current < amount) return false;
         creditBalances.put(uuid, current - amount);

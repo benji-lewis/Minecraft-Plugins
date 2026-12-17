@@ -7,25 +7,40 @@ import org.bukkit.command.TabCompleter;
 import uk.greenparty.GreenPartyPlugin;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
- * RoutineCommand — /routine and /npc routine info commands.
+ * The {@code /routine} command: inspect and control the councillors' scripted routines.
  *
- * Commands:
- *   /routine list                    — List all registered routines with status
- *   /routine trigger <name>          — Start a routine immediately
- *   /routine stop <npc_name>         — Interrupt an NPC's current routine
- *   /routine info <name>             — Show routine details (steps, NPCs, cooldown)
- *   /npc routine info <npc_name>     — Show what routine an NPC is currently in
+ * <ul>
+ *   <li>{@code /routine list} — all routines with their weight, cooldown and state</li>
+ *   <li>{@code /routine info <name>} — a routine's settings and steps</li>
+ *   <li>{@code /routine status} — what is running and what the director will do next</li>
+ *   <li>{@code /routine trigger <name> [force]} — start a routine now (admin)</li>
+ *   <li>{@code /routine stop <npc name|all>} — stop a routine (admin)</li>
+ *   <li>{@code /routine auto <on|off>} — switch the autonomous director (admin)</li>
+ *   <li>{@code /routine reload} — re-read routines.yml and the routine settings (admin)</li>
+ * </ul>
  *
- * Permission: greenparty.admin (for trigger/stop), none for list/info.
+ * <p>What an individual councillor is doing is shown by {@code /npc info <name>}; this class
+ * deliberately handles {@code /routine} only.</p>
  */
 public class RoutineCommand implements CommandExecutor, TabCompleter {
 
+    private static final List<String> SUBCOMMANDS =
+        List.of("list", "info", "status", "trigger", "stop", "auto", "reload");
+    private static final List<String> ADMIN_SUBCOMMANDS = List.of("trigger", "stop", "auto", "reload");
+
     private final GreenPartyPlugin plugin;
 
+    /**
+     * Creates the command.
+     *
+     * @param plugin the plugin instance
+     */
     public RoutineCommand(GreenPartyPlugin plugin) {
         this.plugin = plugin;
     }
@@ -33,184 +48,185 @@ public class RoutineCommand implements CommandExecutor, TabCompleter {
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         RoutineManager rm = plugin.getRoutineManager();
-        String cmd = command.getName().toLowerCase();
-
-        // /npc routine info <npc_name>
-        if (cmd.equals("npc") && args.length >= 1 && args[0].equalsIgnoreCase("routine")) {
-            return handleNpcRoutineInfo(sender, rm, args);
+        if (args.length == 0) {
+            sendHelp(sender);
+            return true;
         }
 
-        // /routine <subcommand>
-        if (cmd.equals("routine")) {
-            if (args.length == 0) {
-                sendHelp(sender);
-                return true;
+        String sub = args[0].toLowerCase(Locale.ROOT);
+        if (ADMIN_SUBCOMMANDS.contains(sub) && !sender.hasPermission("greenparty.admin")) {
+            sender.sendMessage("§cYou don't have permission to control routines.");
+            return true;
+        }
+
+        switch (sub) {
+            case "list"    -> handleList(sender, rm);
+            case "info"    -> handleInfo(sender, rm, args);
+            case "status"  -> handleStatus(sender, rm);
+            case "trigger" -> handleTrigger(sender, rm, args);
+            case "stop"    -> handleStop(sender, rm, args);
+            case "auto"    -> handleAuto(sender, rm, args);
+            case "reload"  -> {
+                int count = rm.reload();
+                sender.sendMessage("§2Reloaded routines.yml: §a" + count + " §2routines. Running routines were stopped.");
             }
-            return switch (args[0].toLowerCase()) {
-                case "list"    -> handleList(sender, rm);
-                case "trigger" -> handleTrigger(sender, rm, args);
-                case "stop"    -> handleStop(sender, rm, args);
-                case "info"    -> handleInfo(sender, rm, args);
-                default        -> { sendHelp(sender); yield true; }
-            };
+            default        -> sendHelp(sender);
         }
-
-        return false;
+        return true;
     }
 
     // ─── /routine list ────────────────────────────────────────────────────────
 
-    private boolean handleList(CommandSender sender, RoutineManager rm) {
+    private void handleList(CommandSender sender, RoutineManager rm) {
         Map<String, Routine> registry = rm.getRoutineRegistry();
         if (registry.isEmpty()) {
             sender.sendMessage("§7No routines registered. Check routines.yml.");
-            return true;
+            return;
         }
 
+        List<Routine> running = rm.getRunningRoutines();
         sender.sendMessage("§2§l===== Council Routines =====");
-        sender.sendMessage("§8(" + registry.size() + " routines loaded from routines.yml)");
-        sender.sendMessage("");
-
         for (Routine r : registry.values()) {
-            String prio = switch (r.getPriority()) {
-                case 0  -> "§7Normal";
-                case 5  -> "§aCouncil";
-                case 10 -> "§eDebate";
-                case 20 -> "§cEmergency";
-                default -> "§7Prio " + r.getPriority();
-            };
-            sender.sendMessage("§2" + r.getName() + " §8[" + prio + "§8]");
+            String state;
+            if (running.contains(r)) {
+                state = "§erunning";
+            } else if (rm.getCooldownRemaining(r) > 0) {
+                state = "§7cooldown " + seconds(rm.getCooldownRemaining(r));
+            } else {
+                state = "§aready";
+            }
+            String auto = r.getWeight() > 0 ? "§8weight §7" + r.getWeight() : "§8manual only";
+            sender.sendMessage("§2" + r.getName() + " §8[" + state + "§8] " + auto);
             sender.sendMessage("  §7" + r.getDescription());
-            sender.sendMessage("  §8NPCs: §7" + String.join(", ", r.getRequiredNpcs()));
-            sender.sendMessage("  §8Steps: §7" + r.getSteps().size()
-                + "  §8Duration: §7~" + (r.getDurationTicks() / 20) + "s"
-                + "  §8Weight: §7" + r.getWeight());
         }
-        return true;
-    }
-
-    // ─── /routine trigger <name> ──────────────────────────────────────────────
-
-    private boolean handleTrigger(CommandSender sender, RoutineManager rm, String[] args) {
-        if (!sender.hasPermission("greenparty.admin")) {
-            sender.sendMessage("§cYou don't have permission to trigger routines.");
-            return true;
-        }
-        if (args.length < 2) {
-            sender.sendMessage("§cUsage: /routine trigger <routine_name>");
-            return true;
-        }
-
-        String name = args[1].toLowerCase();
-        Routine routine = rm.getRoutine(name);
-        if (routine == null) {
-            sender.sendMessage("§cUnknown routine: §7" + name);
-            sender.sendMessage("§8Use /routine list to see available routines.");
-            return true;
-        }
-
-        boolean started = rm.startRoutine(name, -1);
-        if (started) {
-            sender.sendMessage("§2Routine '§a" + name + "§2' started.");
-            sender.sendMessage("§8NPCs: " + String.join(", ", routine.getRequiredNpcs()));
-        } else {
-            sender.sendMessage("§eRoutine '§a" + name + "§e' could not start right now.");
-            sender.sendMessage("§8Possible reasons: NPCs busy with higher-priority routine, on cooldown, or NPCs not found.");
-        }
-        return true;
-    }
-
-    // ─── /routine stop <npc_name> ─────────────────────────────────────────────
-
-    private boolean handleStop(CommandSender sender, RoutineManager rm, String[] args) {
-        if (!sender.hasPermission("greenparty.admin")) {
-            sender.sendMessage("§cYou don't have permission to stop routines.");
-            return true;
-        }
-        if (args.length < 2) {
-            sender.sendMessage("§cUsage: /routine stop <npc_name>");
-            return true;
-        }
-
-        String npcName = String.join(" ", java.util.Arrays.copyOfRange(args, 1, args.length));
-        NpcRoutineState state = rm.getNpcState(npcName);
-
-        if (state.isIdle()) {
-            sender.sendMessage("§7" + npcName + " is not in a routine.");
-            return true;
-        }
-
-        rm.stopNpcRoutine(npcName);
-        sender.sendMessage("§2Routine interrupted for §a" + npcName + "§2.");
-        sender.sendMessage("§8They will return to their normal schedule.");
-        return true;
+        sender.sendMessage("§8Use /routine info <name> for details, /routine status for what happens next.");
     }
 
     // ─── /routine info <name> ─────────────────────────────────────────────────
 
-    private boolean handleInfo(CommandSender sender, RoutineManager rm, String[] args) {
+    private void handleInfo(CommandSender sender, RoutineManager rm, String[] args) {
         if (args.length < 2) {
             sender.sendMessage("§cUsage: /routine info <routine_name>");
-            return true;
+            return;
         }
 
-        String name = args[1].toLowerCase();
+        String name = args[1].toLowerCase(Locale.ROOT);
         Routine routine = rm.getRoutine(name);
         if (routine == null) {
             sender.sendMessage("§cUnknown routine: §7" + name);
-            return true;
+            return;
         }
 
         sender.sendMessage("§2§l===== Routine: " + routine.getName() + " =====");
         sender.sendMessage("§aDescription: §7" + routine.getDescription());
-        sender.sendMessage("§aRequired NPCs: §7" + String.join(", ", routine.getRequiredNpcs()));
+        sender.sendMessage("§aCouncillors: §7" + String.join(", ", routine.getRequiredNpcs()));
         sender.sendMessage("§aPriority: §7" + routine.getPriority()
-            + " §8| §aCooldown: §7" + (routine.getCooldownTicks() / 20) + "s"
-            + " §8| §aWeight: §7" + routine.getWeight());
+            + " §8| §aCooldown: §7" + seconds(routine.getCooldownTicks())
+            + " §8| §aWeight: §7" + routine.getWeight()
+            + " §8| §aDuration: §7~" + seconds(routine.getDurationTicks()));
+        if (!routine.getConditions().isEmpty()) {
+            sender.sendMessage("§aStart conditions: §7" + String.join(", ", routine.getConditions()));
+        }
         sender.sendMessage("§aSteps (" + routine.getSteps().size() + "):");
         int i = 1;
         for (RoutineStep step : routine.getSteps()) {
             sender.sendMessage("  §8" + i + ". §7" + step.describe());
             i++;
         }
-        return true;
     }
 
-    // ─── /npc routine info <npc_name> ─────────────────────────────────────────
+    // ─── /routine status ──────────────────────────────────────────────────────
 
-    private boolean handleNpcRoutineInfo(CommandSender sender, RoutineManager rm, String[] args) {
-        // args[0] = "routine", args[1] = "info", args[2..] = npc name
-        if (args.length < 3 || !args[1].equalsIgnoreCase("info")) {
-            sender.sendMessage("§cUsage: /npc routine info <npc_name>");
-            return true;
+    private void handleStatus(CommandSender sender, RoutineManager rm) {
+        sender.sendMessage("§2§l===== Routine Status =====");
+        List<Routine> running = rm.getRunningRoutines();
+        if (running.isEmpty()) {
+            sender.sendMessage("§7Nothing is being performed right now.");
         }
-
-        String npcName = String.join(" ", java.util.Arrays.copyOfRange(args, 2, args.length));
-        NpcRoutineState state = rm.getNpcState(npcName);
-
-        sender.sendMessage("§2§l===== NPC Routine: " + npcName + " =====");
-        if (state.isIdle()) {
-            sender.sendMessage("§7Status: §aIdle §8— following normal schedule");
+        for (Routine routine : running) {
+            int step = rm.getCurrentStep(routine);
+            List<RoutineStep> steps = routine.getSteps();
+            sender.sendMessage("§eRunning: §a" + routine.getName() + " §8— step §7"
+                + Math.min(step + 1, steps.size()) + "/" + steps.size());
+            if (step >= 0 && step < steps.size()) {
+                sender.sendMessage("  §8" + steps.get(step).describe());
+            }
+        }
+        if (!rm.isAutoEnabled()) {
+            sender.sendMessage("§7Director: §coff §8(routines only start by command)");
+        } else if (!running.isEmpty()) {
+            sender.sendMessage("§7Director: §aon §8— will pick the next routine after this one and a short break");
         } else {
-            Routine r = state.getCurrentRoutine();
-            sender.sendMessage("§7Status: §eIn routine");
-            sender.sendMessage("§aRoutine: §7" + r.getName());
-            sender.sendMessage("§aDescription: §7" + r.getDescription());
-            sender.sendMessage("§aStep: §7" + (state.getStepIndex() + 1) + " / " + r.getSteps().size());
-            if (state.isWaiting()) {
-                sender.sendMessage("§aWaiting: §7" + state.getWaitTicks() + " ticks remaining");
-            }
-            sender.sendMessage("§aPriority: §7" + state.getPriority());
-            sender.sendMessage("§aLocked: §7" + state.isLocked());
+            sender.sendMessage("§7Director: §aon §8— next pick in about " + seconds(rm.getTicksUntilNextAuto())
+                + " while players are in the dimension");
+        }
+        sender.sendMessage("§7Councillors walking: §a" + rm.getMover().activeWalks());
+    }
 
-            // Show current step
-            List<RoutineStep> steps = r.getSteps();
-            if (state.getStepIndex() < steps.size()) {
-                sender.sendMessage("§aCurrent Step: §7" + steps.get(state.getStepIndex()).describe());
-            }
+    // ─── /routine trigger <name> [force] ──────────────────────────────────────
+
+    private void handleTrigger(CommandSender sender, RoutineManager rm, String[] args) {
+        if (args.length < 2) {
+            sender.sendMessage("§cUsage: /routine trigger <routine_name> [force]");
+            return;
         }
 
-        return true;
+        String name = args[1].toLowerCase(Locale.ROOT);
+        boolean force = args.length >= 3 && args[2].equalsIgnoreCase("force");
+        RoutineManager.StartResult result = rm.startRoutine(name, -1, force);
+        switch (result) {
+            case STARTED -> sender.sendMessage("§2Routine '§a" + name + "§2' started.");
+            case UNKNOWN_ROUTINE -> {
+                sender.sendMessage("§cUnknown routine: §7" + name);
+                sender.sendMessage("§8Use /routine list to see available routines.");
+            }
+            case ON_COOLDOWN, CONDITION_FAILED -> {
+                sender.sendMessage("§eRoutine '§a" + name + "§e' did not start: " + result.reason() + ".");
+                sender.sendMessage("§8Add §7force§8 to start it anyway: /routine trigger " + name + " force");
+            }
+            default -> sender.sendMessage("§eRoutine '§a" + name + "§e' did not start: " + result.reason() + ".");
+        }
+    }
+
+    // ─── /routine stop <npc_name|all> ─────────────────────────────────────────
+
+    private void handleStop(CommandSender sender, RoutineManager rm, String[] args) {
+        if (args.length < 2) {
+            sender.sendMessage("§cUsage: /routine stop <npc_name|all>");
+            return;
+        }
+        if (args.length == 2 && args[1].equalsIgnoreCase("all")) {
+            sender.sendMessage("§2Stopped §a" + rm.stopAll() + " §2routine(s).");
+            return;
+        }
+
+        String npcName = String.join(" ", Arrays.copyOfRange(args, 1, args.length));
+        NpcRoutineState state = rm.getNpcState(npcName);
+        if (state.isIdle()) {
+            sender.sendMessage("§7" + npcName + " is not in a routine.");
+            return;
+        }
+
+        String routineName = state.getCurrentRoutine().getName();
+        rm.stopNpcRoutine(npcName);
+        sender.sendMessage("§2Stopped routine '§a" + routineName + "§2' for everyone taking part.");
+        sender.sendMessage("§8They will return to their normal schedule.");
+    }
+
+    // ─── /routine auto <on|off> ───────────────────────────────────────────────
+
+    private void handleAuto(CommandSender sender, RoutineManager rm, String[] args) {
+        if (args.length < 2 || !(args[1].equalsIgnoreCase("on") || args[1].equalsIgnoreCase("off"))) {
+            sender.sendMessage("§7The director is currently " + (rm.isAutoEnabled() ? "§aon" : "§coff")
+                + "§7. Usage: §a/routine auto <on|off>");
+            return;
+        }
+        boolean enable = args[1].equalsIgnoreCase("on");
+        rm.setAutoEnabled(enable);
+        sender.sendMessage(enable
+            ? "§2The director will now start routines on its own while players are in the dimension."
+            : "§2The director is off. Routines only start by command until the next restart or reload.");
+        sender.sendMessage("§8To make this permanent set routines.auto-schedule.enabled in config.yml.");
     }
 
     // ─── Tab Completion ───────────────────────────────────────────────────────
@@ -219,41 +235,51 @@ public class RoutineCommand implements CommandExecutor, TabCompleter {
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         List<String> completions = new ArrayList<>();
         RoutineManager rm = plugin.getRoutineManager();
-        String cmd = command.getName().toLowerCase();
+        boolean admin = sender.hasPermission("greenparty.admin");
 
-        if (cmd.equals("routine")) {
-            if (args.length == 1) {
-                List.of("list", "trigger", "stop", "info").forEach(sub -> {
-                    if (sub.startsWith(args[0].toLowerCase())) completions.add(sub);
-                });
-            } else if (args.length == 2) {
-                if (args[0].equalsIgnoreCase("trigger") || args[0].equalsIgnoreCase("info")) {
-                    rm.getRoutineRegistry().keySet().forEach(name -> {
-                        if (name.startsWith(args[1].toLowerCase())) completions.add(name);
-                    });
+        if (args.length == 1) {
+            for (String sub : SUBCOMMANDS) {
+                if (sub.startsWith(args[0].toLowerCase(Locale.ROOT)) && (admin || !ADMIN_SUBCOMMANDS.contains(sub))) {
+                    completions.add(sub);
                 }
             }
-        }
-
-        if (cmd.equals("npc") && args.length >= 1) {
-            if (args.length == 1 && "routine".startsWith(args[0].toLowerCase())) {
-                completions.add("routine");
+        } else if (args.length == 2) {
+            String prefix = args[1].toLowerCase(Locale.ROOT);
+            switch (args[0].toLowerCase(Locale.ROOT)) {
+                case "trigger", "info" -> rm.getRoutineRegistry().keySet().forEach(name -> {
+                    if (name.startsWith(prefix)) completions.add(name);
+                });
+                case "auto" -> List.of("on", "off").forEach(option -> {
+                    if (option.startsWith(prefix)) completions.add(option);
+                });
+                case "stop" -> {
+                    if ("all".startsWith(prefix)) completions.add("all");
+                }
+                default -> { }
             }
-            if (args.length == 2 && args[0].equalsIgnoreCase("routine")
-                && "info".startsWith(args[1].toLowerCase())) {
-                completions.add("info");
-            }
+        } else if (args.length == 3 && args[0].equalsIgnoreCase("trigger")
+                && "force".startsWith(args[2].toLowerCase(Locale.ROOT))) {
+            completions.add("force");
         }
-
         return completions;
     }
 
     private void sendHelp(CommandSender sender) {
         sender.sendMessage("§2§l===== /routine Commands =====");
-        sender.sendMessage("§a/routine list §7— Show all available routines");
-        sender.sendMessage("§a/routine trigger <name> §7— Start a routine immediately");
-        sender.sendMessage("§a/routine stop <npc_name> §7— Stop an NPC's current routine");
-        sender.sendMessage("§a/routine info <name> §7— Show routine steps and details");
-        sender.sendMessage("§a/npc routine info <npc_name> §7— Show NPC's current routine state");
+        sender.sendMessage("§a/routine list §7— all routines and whether they are ready");
+        sender.sendMessage("§a/routine info <name> §7— a routine's settings and steps");
+        sender.sendMessage("§a/routine status §7— what is running and what comes next");
+        if (sender.hasPermission("greenparty.admin")) {
+            sender.sendMessage("§c/routine trigger <name> [force] §7— start a routine now");
+            sender.sendMessage("§c/routine stop <npc_name|all> §7— stop a running routine");
+            sender.sendMessage("§c/routine auto <on|off> §7— switch the autonomous director");
+            sender.sendMessage("§c/routine reload §7— re-read routines.yml");
+        }
+        sender.sendMessage("§8See /npc info <name> for what one councillor is doing.");
+    }
+
+    private static String seconds(long ticks) {
+        long total = ticks / 20;
+        return total >= 120 ? (total / 60) + "m " + (total % 60) + "s" : total + "s";
     }
 }

@@ -9,18 +9,22 @@ import uk.greenparty.routines.RoutineStep;
 /**
  * MoveToStep — Walk or teleport an NPC to a named location or world coordinates.
  *
- * Speed.WALK   : NPC moves ~0.22 blocks/tick (matches NPCScheduleManager pace).
- *                The step returns an estimated tick count based on distance.
- * Speed.TELEPORT: Instant. Step returns 0 ticks (continue immediately).
+ * <p>{@code Speed.WALK}: the councillor walks there along a path found by the routine
+ * engine's pathfinder (around walls, through doorways, up and down single steps).
+ * {@code Speed.TELEPORT}: instant.</p>
  *
- * Named locations (e.g. "council_chamber", "tree_farm") are resolved by
- * RoutineManager#resolveLocation(), which looks up zone offsets from spawn.
+ * <p>The step itself never pauses, so several MOVE_TO steps in a row set everyone walking at
+ * the same time. By default the routine then holds at the next step of any other type until
+ * the walkers have arrived; set {@code wait: false} for a councillor who should keep walking
+ * while the script carries on.</p>
  *
- * YAML:
+ * <pre>
  *   - type: MOVE_TO
- *     npc: "Councillor Wheatgrass"   # optional — defaults to "self" (current NPC)
- *     location: "council_chamber"    # named zone OR "x,y,z" coordinate string
+ *     npc: "Councillor Wheatgrass"   # optional — defaults to the routine's driver
+ *     location: "council_chamber"    # named location OR "x,y,z" coordinate string
  *     speed: WALK                    # WALK | TELEPORT
+ *     wait: true                     # hold the script until they arrive (default true)
+ * </pre>
  */
 public class MoveToStep implements RoutineStep {
 
@@ -29,15 +33,44 @@ public class MoveToStep implements RoutineStep {
     private final String targetNpcName; // null = "self" (the NPC executing this step)
     private final String locationKey;   // named location or "x,y,z"
     private final Speed speed;
+    private final boolean wait;
 
+    /**
+     * Creates a step the routine waits for.
+     *
+     * @param targetNpcName the councillor to move, or {@code null} for the routine's driver
+     * @param locationKey   a named location or an {@code "x,y,z"} string
+     * @param speed         walk or teleport
+     */
     public MoveToStep(String targetNpcName, String locationKey, Speed speed) {
+        this(targetNpcName, locationKey, speed, true);
+    }
+
+    /**
+     * Creates a step.
+     *
+     * @param targetNpcName the councillor to move, or {@code null} for the routine's driver
+     * @param locationKey   a named location or an {@code "x,y,z"} string
+     * @param speed         walk or teleport
+     * @param wait          whether the routine holds at the next non-movement step until
+     *                      this councillor has arrived
+     */
+    public MoveToStep(String targetNpcName, String locationKey, Speed speed, boolean wait) {
         this.targetNpcName = targetNpcName;
         this.locationKey = locationKey;
         this.speed = speed;
+        this.wait = wait;
     }
 
     @Override
     public StepType getType() { return StepType.MOVE_TO; }
+
+    /**
+     * Returns the location this step moves to.
+     *
+     * @return the location key from {@code routines.yml}
+     */
+    public String getLocationKey() { return locationKey; }
 
     @Override
     public int execute(Entity npc, NpcRoutineState state, RoutineManager manager) {
@@ -50,23 +83,19 @@ public class MoveToStep implements RoutineStep {
 
         Location dest = manager.resolveLocation(locationKey, target.getWorld());
         if (dest == null) return 0; // Unknown location — skip
+        if (target.getWorld() != dest.getWorld()) return 0; // different world — cannot go there
 
         if (speed == Speed.TELEPORT) {
-            target.teleport(dest);
-            return 0; // Instant — advance immediately
+            manager.placeNpc(target, dest);
+        } else {
+            manager.walkNpc(target, dest, state.getCurrentRoutine(), wait);
         }
-
-        // WALK: register target in RoutineManager's movement map and estimate ticks
-        double dist = target.getLocation().distance(dest);
-        int estimatedTicks = (int) Math.ceil(dist / 0.22); // ~0.22 blocks/tick
-
-        manager.setNpcMoveTarget(target, dest);
-        return estimatedTicks + 5; // +5 tick buffer for arrival
+        return 0; // never pauses: the routine engine holds the script until walkers arrive
     }
 
     @Override
     public String describe() {
         String who = (targetNpcName != null) ? targetNpcName : "self";
-        return String.format("MoveTo[%s → %s, speed=%s]", who, locationKey, speed);
+        return String.format("MoveTo[%s → %s, speed=%s%s]", who, locationKey, speed, wait ? "" : ", no wait");
     }
 }

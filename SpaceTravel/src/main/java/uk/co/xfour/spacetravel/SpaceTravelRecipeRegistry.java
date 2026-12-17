@@ -34,6 +34,15 @@ public final class SpaceTravelRecipeRegistry {
         registerAsteroidDrillRecipe();
     }
 
+    /**
+     * Removes every recipe registered by {@link #registerRecipes()} so the plugin can be re-enabled cleanly.
+     */
+    public void unregisterRecipes() {
+        for (SpaceTravelItemType type : SpaceTravelItemType.values()) {
+            Bukkit.removeRecipe(new NamespacedKey(plugin, type.getKey()));
+        }
+    }
+
     private void registerLaunchPadRecipe() {
         ShapedRecipe recipe = new ShapedRecipe(new NamespacedKey(plugin, "launch-pad"),
                 itemFactory.createItem(SpaceTravelItemType.LAUNCH_PAD));

@@ -1,226 +1,86 @@
-# CreeperConsent - Paper Minecraft Plugin
+# CreeperConsent
 
-A fun and interactive plugin that asks players for permission before creepers explode.
+A Paper plugin that makes creepers ask for permission before they explode.
 
-## Features
+## How it works
 
-- 🎮 Full-screen GUI popup when a creeper's fuse is lit
-- 👤 Only prompts the player who triggered the creeper
-- ⏱️ Creeper waits indefinitely for player response
-- ⚙️ Fully configurable messages
-- 🛑 Players can allow explosion or despawn the creeper
-- 💾 No persistence between prompts (fresh decision each time)
+1. A creeper is about to explode.
+2. The plugin holds the explosion back and opens a prompt for the responsible player: the player the
+   creeper is targeting, or failing that the nearby player who last attacked it.
+3. The player chooses:
+   - **Sure, let's go** (lime wool): the creeper explodes straight away.
+   - **Nah, not today** (red wool): the creeper vanishes in a puff of smoke.
+   - **Close the prompt**: the creeper waits, frozen in place, for as long as it takes. Right-click it
+     to bring the prompt back.
+
+Creepers that nobody is responsible for (for example one set off by another mob) explode as normal.
+If several creepers want the same player's attention, the prompts are shown one after another.
+
+A waiting creeper is released, without exploding, when its player logs out or the plugin is disabled.
 
 ## Requirements
 
-- **Paper 1.21.1** or compatible version
+- Paper 1.21.1 or newer
 - Java 21+
-- Maven 3.8+
-
-## Building
-
-```bash
-mvn clean package
-```
-
-The compiled plugin JAR will be at `target/CreeperConsent-1.0.0.jar`
-
-## Installation
-
-1. Place `CreeperConsent-1.0.0.jar` in your server's `plugins/` directory
-2. Restart the server
-3. Configure `plugins/CreeperConsent/config.yml` as needed
-4. Restart again to apply changes
 
 ## Configuration
 
-Edit `plugins/CreeperConsent/config.yml`:
+`plugins/CreeperConsent/config.yml`:
 
 ```yaml
 # Enable or disable the plugin
 enabled: true
 
-# Messages shown to the player
+# Hold creepers still while they wait for an answer.
+# When false a waiting creeper keeps following its target but still cannot explode.
+freeze-while-waiting: true
+
+# Messages shown to the player. Colour codes use '&' (for example '&6Gold text').
 messages:
   title: "A creeper has asked for permission to explode"
   accept: "Sure, let's go"
   deny: "Nah, not today"
 ```
 
-## How It Works
+Restart the server after changing the config.
 
-### Core Flow
+## Permissions
 
-1. **Creeper is triggered** (damaged by a player)
-2. **ExplosionPrimeEvent fires** with the creeper's fuse lit
-3. **Plugin intercepts** and cancels the explosion
-4. **GUI popup opens** for the triggering player
-5. **Player chooses:**
-   - ✅ "Sure, let's go" → Creeper explodes immediately
-   - ❌ "Nah, not today" → Creeper is despawned
-   - 🤐 No response → Creeper hangs indefinitely (waiting)
+| Permission | Default | Description |
+|------------|---------|-------------|
+| `creeperconsent.prompt` | everyone | Creepers ask this player before exploding. Negate it and creepers explode on that player as in vanilla. |
 
-### Technical Details
+## Build and test
 
-- **Event Hook:** `ExplosionPrimeEvent` (cancels explosion before fuse triggers)
-- **GUI:** 9-slot chest inventory with custom formatted items
-  - Accept button (Lime Wool) at slot 3
-  - Deny button (Red Wool) at slot 5
-  - Gray filler wool in remaining slots
-- **Damager Tracking:** `DamageListener` tracks which entity damaged the creeper
-- **Pending State:** `CreeperManager` maintains state of pending creepers per player
-- **Player Targeting:** Only the player who triggered the creeper sees the prompt
-
-## File Structure
-
-```
-CreeperConsent/
-├── src/main/
-│   ├── java/com/xfour/creeperconsent/
-│   │   ├── CreeperConsent.java           (Main plugin class)
-│   │   ├── config/
-│   │   │   └── ConfigManager.java        (Configuration loader)
-│   │   ├── gui/
-│   │   │   └── ExplosionPromptGUI.java   (GUI builder & handler)
-│   │   ├── listener/
-│   │   │   ├── ExplosionListener.java    (Explosion event handler)
-│   │   │   ├── InventoryClickListener.java (GUI click handler)
-│   │   │   └── DamageListener.java       (Damage tracker)
-│   │   └── util/
-│   │       └── CreeperManager.java       (Creeper state management)
-│   └── resources/
-│       ├── plugin.yml                     (Plugin metadata)
-│       └── config.yml                     (Default configuration)
-├── pom.xml                                (Maven build file)
-└── README.md                              (This file)
+```bash
+mvn -f CreeperConsent/pom.xml clean verify
 ```
 
-## Testing Instructions
+The plugin JAR is written to `CreeperConsent/target/CreeperConsent-<version>.jar`.
 
-### Prerequisites
-
-- Paper 1.21.1 server running locally or remotely
-- Operator/admin permissions
-- Creative mode or survival mode with creepers spawned
-
-### Test Scenario 1: Basic Acceptance
-
-1. Start server with plugin installed
-2. Spawn a creeper near you (Creative: `/summon minecraft:creeper`)
-3. Hit the creeper with a sword
-4. GUI popup should appear immediately
-5. Click "Sure, let's go" (green wool, left button)
-6. Creeper should explode
-7. **Expected:** Block damage visible at creeper location
-
-### Test Scenario 2: Denial
-
-1. Spawn a new creeper
-2. Hit the creeper
-3. GUI popup appears
-4. Click "Nah, not today" (red wool, right button)
-5. Creeper should vanish
-6. **Expected:** No explosion, no creeper entity remains
-
-### Test Scenario 3: Indefinite Wait
-
-1. Spawn a creeper
-2. Hit the creeper
-3. GUI popup appears
-4. Close the GUI without clicking (Esc key)
-5. Wait 10+ seconds
-6. **Expected:** Creeper remains frozen, no explosion
-7. Approach creeper again to verify it's still there (frozen state)
-
-### Test Scenario 4: Multiple Players
-
-1. Spawn a creeper
-2. Player A hits the creeper → GUI opens only for Player A
-3. Player B is nearby but should NOT see any GUI
-4. Player A clicks "Sure, let's go"
-5. Creeper explodes
-6. **Expected:** Only Player A saw the prompt; Player B unaffected
-
-### Test Scenario 5: Configuration Reload
-
-1. Edit `plugins/CreeperConsent/config.yml`:
-   ```yaml
-   messages:
-     accept: "Kaboom time!"
-     deny: "Nope"
-   ```
-2. Restart server
-3. Spawn and trigger a creeper
-4. **Expected:** GUI shows new custom messages
-
-### Test Scenario 6: Plugin Disabled
-
-1. Edit `config.yml`: `enabled: false`
-2. Restart server
-3. Spawn a creeper and hit it
-4. **Expected:** Creeper explodes normally (plugin inactive)
-
-### Debugging
-
-Enable detailed logging by checking `logs/latest.log`:
+## Code layout
 
 ```
-[... Server thread/INFO]: CreeperConsent enabled! Creepers will now ask for permission.
-[... Server thread/FINE]: Creeper explosion prompt shown to PlayerName
-[... Server thread/FINE]: PlayerName allowed creeper to explode.
-[... Server thread/FINE]: PlayerName denied creeper explosion. Creeper despawned.
+src/main/java/uk/co/xfour/creeperconsent/
+├── CreeperConsent.java    Plugin entry point and configuration
+├── ConsentListener.java   Event handling: holding explosions, prompt clicks, cleanup
+├── ConsentPrompt.java     The prompt inventory (also its own InventoryHolder)
+├── ConsentTracker.java    Pure state: who is waiting on whom, approvals, last attackers
+└── PromptAction.java      Button slots and the actions they map to
 ```
 
-### Troubleshooting
+## Manual test checklist
 
-| Issue | Solution |
-|-------|----------|
-| GUI doesn't appear | Ensure plugin is enabled in config.yml; check logs for errors |
-| All players see the GUI | Verify `DamageListener` is tracking damager correctly |
-| Creeper explodes instantly | Confirm `ExplosionPrimeEvent` is being cancelled |
-| Plugin won't load | Check Java version (21+) and Paper version (1.21.1) |
-| Creeper hangs after response | Verify `CreeperManager.removePending()` is called in listeners |
+Run these on a Paper test server in survival mode:
 
-## Architecture Notes
+1. **Accept**: let a creeper walk up to you; the prompt opens instead of an explosion. Click the lime
+   wool and the creeper explodes.
+2. **Deny**: repeat and click the red wool; the creeper disappears and nothing explodes.
+3. **Wait**: repeat and press Esc; the creeper stays frozen and never explodes. Right-click it and the
+   prompt returns.
+4. **Other players**: a second player standing nearby never sees the prompt.
+5. **Log out while waiting**: the creeper thaws and behaves normally again.
+6. **Disabled**: set `enabled: false`, restart, and creepers explode as in vanilla.
 
-### Separation of Concerns
-
-- **ConfigManager:** Loads and caches configuration
-- **ExplosionListener:** Detects creeper fuse trigger, shows GUI
-- **DamageListener:** Tracks who damaged which creeper
-- **InventoryClickListener:** Handles player responses from GUI
-- **CreeperManager:** Maintains state of pending creepers per player
-- **ExplosionPromptGUI:** Builds and formats the inventory UI
-
-### Thread Safety
-
-- Uses `HashMap` for creeper state (single-threaded server model)
-- All listeners run on main server thread
-- No async operations needed
-
-### Performance
-
-- Minimal overhead; only checks ExplosionPrimeEvent
-- No persistent database or network calls
-- Cleanup happens immediately on response or player disconnect
-
-## Future Enhancements
-
-- [ ] Per-world enable/disable
-- [ ] Permission nodes (creeperconsent.prompt, creeperconsent.deny)
-- [ ] Sound effects on GUI open/response
-- [ ] Configurable timeout (auto-explode or despawn after X seconds)
-- [ ] Multi-language support
-- [ ] Statistics/logging of player responses
-
-## License
-
-No license specified. Modify and distribute freely for your server.
-
-## Author
-
-Created by Benji for XFour
-
----
-
-**Enjoy asking your creepers nicely!** 🧨
+> The other Markdown files in this folder (`ARCHITECTURE.md`, `TESTING.md`, and so on) describe the
+> original 1.0.0 implementation and have not been updated for 1.1.0.

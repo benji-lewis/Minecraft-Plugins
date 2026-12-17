@@ -11,6 +11,7 @@ import org.bukkit.attribute.AttributeInstance;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.Skeleton;
 import org.bukkit.entity.Zombie;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
@@ -34,9 +35,13 @@ import java.util.UUID;
 
 public class DebtCollectorPlugin extends JavaPlugin implements Listener {
     private static final double DEBT_THRESHOLD = 0.0;
-    private static final int CHECK_INTERVAL_TICKS = 20 * 5;
+    private static final double SNIPER_DEBT_THRESHOLD = -50.0;
+    private static final double SNIPER_SPAWN_CHANCE = 0.5;
+    private static final int CHECK_INTERVAL_MINS = 1;
+    private static final int CHECK_INTERVAL_TICKS = 20 * CHECK_INTERVAL_MINS;
 
     private final Map<UUID, UUID> activeCollectors = new HashMap<>();
+    private final Map<UUID, UUID> activeSnIpers = new HashMap<>();
     private final Random random = new Random();
     private final List<String> collectorNames = Arrays.asList(
             "Morgan",
@@ -48,16 +53,32 @@ public class DebtCollectorPlugin extends JavaPlugin implements Listener {
             "Blake",
             "Mason",
             "Quinn",
-            "Bennett"
+            "Bennett",
+            "Dave",
+            "Dinnerbone"
+    );
+
+    private final List<String> sniperNames = Arrays.asList(
+            "Agent",
+            "Reaper",
+            "Shadow",
+            "Viper",
+            "Ghost",
+            "Wraith",
+            "Specter",
+            "Phantom",
+            "Shade"
     );
 
     private Object economy;
     private Method getBalanceMethod;
     private NamespacedKey collectorKey;
+    private NamespacedKey sniperKey;
 
     @Override
     public void onEnable() {
         collectorKey = new NamespacedKey(this, "debt_collector");
+        sniperKey = new NamespacedKey(this, "debt_sniper");
 
         if (!setupEconomy()) {
             getLogger().severe("Vault economy not found. Disabling plugin.");
@@ -73,6 +94,8 @@ public class DebtCollectorPlugin extends JavaPlugin implements Listener {
     public void onDisable() {
         activeCollectors.values().forEach(this::removeCollectorById);
         activeCollectors.clear();
+        activeSnIpers.values().forEach(this::removeSniperById);
+        activeSnIpers.clear();
     }
 
     private boolean setupEconomy() {
@@ -113,8 +136,14 @@ public class DebtCollectorPlugin extends JavaPlugin implements Listener {
             double balance = getBalance(player);
             if (balance < DEBT_THRESHOLD) {
                 ensureCollector(player);
+                if (balance < SNIPER_DEBT_THRESHOLD) {
+                    attemptSniperSpawn(player);
+                } else {
+                    removeSniper(player.getUniqueId());
+                }
             } else {
                 removeCollector(player.getUniqueId());
+                removeSniper(player.getUniqueId());
             }
         }
     }
@@ -133,7 +162,6 @@ public class DebtCollectorPlugin extends JavaPlugin implements Listener {
         collector.setCustomNameVisible(true);
         collector.setCustomName(ChatColor.RED + "Debt Collector " + randomName());
         collector.setAdult();
-        collector.setBaby(false);
         collector.setCanPickupItems(false);
         collector.setRemoveWhenFarAway(false);
 
@@ -192,6 +220,56 @@ public class DebtCollectorPlugin extends JavaPlugin implements Listener {
         return collectorNames.get(random.nextInt(collectorNames.size()));
     }
 
+    private String randomSniperName() {
+        return sniperNames.get(random.nextInt(sniperNames.size()));
+    }
+
+    private void attemptSniperSpawn(Player player) {
+        if (random.nextDouble() < SNIPER_SPAWN_CHANCE) {
+            UUID existingSniperID = activeSnIpers.get(player.getUniqueId());
+            if (existingSniperID == null) {
+                spawnSniper(player);
+            }
+        }
+    }
+
+    private void spawnSniper(Player player) {
+        Skeleton sniper = (Skeleton) player.getWorld().spawnEntity(spawnNear(player.getLocation()), EntityType.SKELETON);
+        sniper.setCustomNameVisible(true);
+        sniper.setCustomName(ChatColor.DARK_RED + "Debt " + randomSniperName());
+        sniper.setCanPickupItems(false);
+        sniper.setRemoveWhenFarAway(false);
+
+        AttributeInstance followRange = sniper.getAttribute(Attribute.GENERIC_FOLLOW_RANGE);
+        if (followRange != null) {
+            followRange.setBaseValue(50.0);
+        }
+
+        AttributeInstance attackDamage = sniper.getAttribute(Attribute.GENERIC_ATTACK_DAMAGE);
+        if (attackDamage != null) {
+            attackDamage.setBaseValue(4.0);
+        }
+
+        sniper.setTarget(player);
+        sniper.getPersistentDataContainer().set(sniperKey, PersistentDataType.BYTE, (byte) 1);
+
+        activeSnIpers.put(player.getUniqueId(), sniper.getUniqueId());
+    }
+
+    private void removeSniper(UUID playerId) {
+        UUID sniperId = activeSnIpers.remove(playerId);
+        if (sniperId != null) {
+            removeSniperById(sniperId);
+        }
+    }
+
+    private void removeSniperById(UUID sniperId) {
+        Entity entity = Bukkit.getEntity(sniperId);
+        if (entity != null && !entity.isDead()) {
+            entity.remove();
+        }
+    }
+
     private void removeCollector(UUID playerId) {
         UUID collectorId = activeCollectors.remove(playerId);
         if (collectorId != null) {
@@ -227,6 +305,7 @@ public class DebtCollectorPlugin extends JavaPlugin implements Listener {
     @EventHandler
     public void onPlayerQuit(PlayerQuitEvent event) {
         removeCollector(event.getPlayer().getUniqueId());
+        removeSniper(event.getPlayer().getUniqueId());
     }
 
     @EventHandler
@@ -241,5 +320,19 @@ public class DebtCollectorPlugin extends JavaPlugin implements Listener {
         }
 
         activeCollectors.entrySet().removeIf(entry -> entry.getValue().equals(zombie.getUniqueId()));
+    }
+
+    @EventHandler
+    public void onSniperDeath(EntityDeathEvent event) {
+        if (!(event.getEntity() instanceof Skeleton skeleton)) {
+            return;
+        }
+
+        PersistentDataContainer container = skeleton.getPersistentDataContainer();
+        if (!container.has(sniperKey, PersistentDataType.BYTE)) {
+            return;
+        }
+
+        activeSnIpers.entrySet().removeIf(entry -> entry.getValue().equals(skeleton.getUniqueId()));
     }
 }

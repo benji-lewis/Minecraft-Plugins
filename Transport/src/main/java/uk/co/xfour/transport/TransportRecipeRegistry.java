@@ -34,6 +34,15 @@ public final class TransportRecipeRegistry {
         registerSpaceshipRecipe();
     }
 
+    /**
+     * Removes every recipe registered by {@link #registerRecipes()} so the plugin can be re-enabled cleanly.
+     */
+    public void unregisterRecipes() {
+        for (TransportItemType type : TransportItemType.values()) {
+            Bukkit.removeRecipe(new NamespacedKey(plugin, type.getKey()));
+        }
+    }
+
     private void registerTrainRecipe() {
         ShapedRecipe recipe = new ShapedRecipe(new NamespacedKey(plugin, "train-engine"),
                 itemFactory.createItem(TransportItemType.TRAIN_ENGINE));

@@ -4,6 +4,7 @@ import org.bukkit.*;
 import org.bukkit.entity.*;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.metadata.FixedMetadataValue;
+import org.bukkit.persistence.PersistentDataType;
 import uk.greenparty.GreenPartyPlugin;
 
 import java.util.*;
@@ -26,8 +27,25 @@ import java.util.*;
 public class NpcManager {
 
     private final GreenPartyPlugin plugin;
-    private final List<Entity> spawnedNpcs = new ArrayList<>();
     private final Random random = new Random();
+
+    /**
+     * Councillors spawned during this server session: stripped name → entity UUID.
+     * UUIDs (not Entity references) are tracked because an Entity object goes stale as soon
+     * as its chunk unloads.
+     */
+    private final Map<String, UUID> sessionNpcs = new LinkedHashMap<>();
+
+    /**
+     * Persistent tag written on every councillor, holding the id of the session that spawned
+     * it. Bukkit metadata is lost on restart while the villager itself is saved with its
+     * chunk, so without a persistent marker councillors left in unloaded chunks at shutdown
+     * were never recognised again and a complete new council was spawned on every restart.
+     */
+    private final NamespacedKey npcSessionKey;
+
+    /** Unique id of this plugin session; councillors tagged with any other id are stale. */
+    private final String sessionId = UUID.randomUUID().toString();
 
     // Surface Y from VerdantChunkGenerator
     private static final int SURFACE_Y = 55;
@@ -370,6 +388,11 @@ public class NpcManager {
 
     public NpcManager(GreenPartyPlugin plugin) {
         this.plugin = plugin;
+        this.npcSessionKey = new NamespacedKey(plugin, "council_npc_session");
+        if (!getCouncillorNames().equals(CouncilRoster.NAMES)) {
+            plugin.getLogger().severe("CouncilRoster.NAMES is out of sync with the councillor definitions in NpcManager"
+                + " — update CouncilRoster so routine validation and tests stay accurate.");
+        }
 
         // Start the periodic broadcast task
         Bukkit.getScheduler().runTaskTimer(plugin, this::broadcastGreenWisdom,
@@ -379,19 +402,100 @@ public class NpcManager {
     }
 
     /**
-     * Spawns all 13 councillors scattered across the dimension.
-     * Spawn area councillors are near spawn; others are spread across N/E/S/W sectors.
+     * Returns the names of all councillors without colour codes, in spawn order.
+     *
+     * @return an immutable list of stripped councillor names
      */
-    public void spawnCouncilNpcs(World world) {
-        if (world == null) return;
+    public static List<String> getCouncillorNames() {
+        List<String> names = new ArrayList<>();
+        for (NpcDefinition def : COUNCILLORS) {
+            names.add(stripColour(def.name));
+        }
+        return Collections.unmodifiableList(names);
+    }
+
+    private static String stripColour(String text) {
+        return text == null ? null : text.replaceAll("§.", "");
+    }
+
+    /**
+     * Makes sure the council exists for this session: removes councillors left over from an
+     * earlier session in the loaded chunks, then spawns every councillor that has not been
+     * spawned yet (or that was killed since). Safe to call repeatedly.
+     *
+     * @param world the Verdant Utopia world; ignored if {@code null}
+     * @return the number of councillors spawned by this call
+     */
+    public int ensureCouncilSpawned(World world) {
+        if (world == null) return 0;
+        if (!plugin.getConfig().getBoolean("npcs.enabled", true)) return 0;
+
+        for (Villager villager : world.getEntitiesByClass(Villager.class)) {
+            removeIfStale(villager);
+        }
+        return spawnCouncilNpcs(world);
+    }
+
+    /**
+     * Removes a councillor that belongs to a previous server session (or predates session
+     * tagging). Call this for entities as their chunks load so that councillors saved in
+     * unloaded chunks cannot accumulate as duplicates across restarts.
+     *
+     * @param entity any entity that has just been loaded
+     * @return {@code true} if the entity was a stale councillor and has been removed
+     */
+    public boolean removeIfStale(Entity entity) {
+        if (!(entity instanceof Villager villager)) return false;
+        if (!plugin.getDimensionManager().isVerdantWorld(villager.getWorld())) return false;
+
+        String tag = villager.getPersistentDataContainer().get(npcSessionKey, PersistentDataType.STRING);
+        boolean stale;
+        if (tag != null) {
+            stale = !tag.equals(sessionId);
+        } else {
+            // Councillors spawned before session tagging existed: recognisable by their
+            // exact name plus the invulnerable/no-AI setup, and not owned by this session.
+            String name = stripColour(villager.getCustomName());
+            stale = name != null
+                && getCouncillorNames().contains(name)
+                && villager.isInvulnerable()
+                && !villager.hasAI()
+                && !sessionNpcs.containsValue(villager.getUniqueId());
+        }
+        if (stale) {
+            villager.remove();
+        }
+        return stale;
+    }
+
+    /**
+     * Forgets a councillor that has died (for example via {@code /kill}) so that the next
+     * {@link #ensureCouncilSpawned(World)} call replaces it.
+     *
+     * @param entity the entity that died
+     */
+    public void handleNpcDeath(Entity entity) {
+        sessionNpcs.values().remove(entity.getUniqueId());
+    }
+
+    /**
+     * Spawns every councillor that is not yet part of this session, scattered across the
+     * dimension. Spawn area councillors are near spawn; others are spread across N/E/S/W sectors.
+     *
+     * @param world the Verdant Utopia world; ignored if {@code null}
+     * @return the number of councillors spawned by this call
+     */
+    public int spawnCouncilNpcs(World world) {
+        if (world == null) return 0;
 
         Location spawnLoc = world.getSpawnLocation();
         int spawnX = spawnLoc.getBlockX();
         int spawnZ = spawnLoc.getBlockZ();
-
-        plugin.getLogger().info("Spawning " + COUNCILLORS.length + " Green Council members across The Verdant Utopia...");
+        int spawned = 0;
 
         for (int i = 0; i < COUNCILLORS.length; i++) {
+            if (sessionNpcs.containsKey(stripColour(COUNCILLORS[i].name))) continue;
+
             int[] offset = SPAWN_OFFSETS[i % SPAWN_OFFSETS.length];
             int x = spawnX + offset[0];
             int z = spawnZ + offset[1];
@@ -401,12 +505,17 @@ public class NpcManager {
             Location npcLoc = new Location(world, x + 0.5, SURFACE_Y + 1, z + 0.5);
 
             spawnNpc(npcLoc, COUNCILLORS[i]);
+            spawned++;
 
             plugin.getLogger().info("  Spawned " + COUNCILLORS[i].name.replaceAll("§.", "") +
                 " at " + x + ", " + (SURFACE_Y + 1) + ", " + z);
         }
 
-        plugin.getLogger().info("Green Council is assembled! There are " + COUNCILLORS.length + " members. They all have opinions.");
+        if (spawned > 0) {
+            plugin.getLogger().info("Green Council is assembled! " + spawned + " member(s) spawned ("
+                + COUNCILLORS.length + " in total). They all have opinions.");
+        }
+        return spawned;
     }
 
     private Entity spawnNpc(Location location, NpcDefinition def) {
@@ -424,14 +533,19 @@ public class NpcManager {
         villager.setAdult();
 
         // Give them green dye to hold (symbolically)
-        villager.getEquipment().setItemInMainHand(new ItemStack(Material.GREEN_DYE));
+        if (villager.getEquipment() != null) {
+            villager.getEquipment().setItemInMainHand(new ItemStack(Material.GREEN_DYE));
+        }
+
+        // Persistent session tag — survives restarts, unlike the metadata below
+        villager.getPersistentDataContainer().set(npcSessionKey, PersistentDataType.STRING, sessionId);
 
         // Mark as Green Party NPC for identification
         villager.setMetadata("greenparty_npc", new FixedMetadataValue(plugin, def.name));
         villager.setMetadata("greenparty_dialogue", new FixedMetadataValue(plugin,
             String.join("||", def.dialogue)));
 
-        spawnedNpcs.add(villager);
+        sessionNpcs.put(stripColour(def.name), villager.getUniqueId());
         return villager;
     }
 
@@ -517,13 +631,19 @@ public class NpcManager {
         }
     }
 
+    /**
+     * Removes every councillor of this session that is currently loaded. Councillors sitting
+     * in unloaded chunks cannot be reached here; they carry this session's tag and are removed
+     * by {@link #removeIfStale(Entity)} the next time their chunk loads.
+     */
     public void cleanup() {
-        for (Entity npc : spawnedNpcs) {
-            if (npc.isValid()) {
+        for (UUID id : sessionNpcs.values()) {
+            Entity npc = Bukkit.getEntity(id);
+            if (npc != null) {
                 npc.remove();
             }
         }
-        spawnedNpcs.clear();
+        sessionNpcs.clear();
     }
 
     // NPC definition record

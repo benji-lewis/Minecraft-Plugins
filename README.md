@@ -26,12 +26,12 @@ A collection of high-quality Minecraft plugins for Paper 1.21.1 and other server
 
 ## Other Plugins
 
-- **CreeperConsent** — Creeper griefing protection
-- **Furniture** — Custom furniture system
-- **Protestors** — NPC protestor mechanics
-- **SpaceTravel** — Dimension travel system
-- **Transport** — Advanced transport mechanics
-- **Worldcraft** — World building tools
+- **[CreeperConsent](./CreeperConsent/README.md)** — Creepers ask for permission before they explode
+- **[Furniture](./Furniture/README.md)** — Custom furniture system
+- **[Protestors](./Protestors/README.md)** — Protest-themed gameplay modules
+- **[SpaceTravel](./SpaceTravel/README.md)** — Dimension travel system
+- **[Transport](./Transport/README.md)** — Advanced transport mechanics
+- **[Worldcraft](./Worldcraft/README.md)** — World building tools
 - **Legacy** — Legacy plugin archive
 
 ---
@@ -52,24 +52,21 @@ Output: `target/GreenPartyDimension-*.jar`
 ```bash
 for dir in */; do
   if [ -f "$dir/pom.xml" ]; then
-    cd "$dir"
-    mvn clean package
-    cd ..
+    mvn -f "$dir/pom.xml" clean verify
   fi
 done
 ```
+
+Builds need a Java 21 (or newer) JDK.
 
 ---
 
 ## GitHub Actions CI/CD
 
-Each plugin with a `.github/workflows/build.yml` file automatically:
-- Builds on push/PR
-- Uploads JAR as artifact
-- Creates releases on version tags
-
-**Current workflows**:
-- ✅ GreenPartyDimension — Automated build & release
+Every plugin has its own workflow in `.github/workflows/`, triggered by changes to that plugin's folder. Each one:
+- Runs the unit tests and builds the JAR with a unique per-build version
+- Uploads the JAR as a build artifact
+- Deploys to production on pushes to `main` (pull requests build and test only; there is no testing server)
 
 ---
 

@@ -4,7 +4,12 @@
     <facet type="minecraft" name="Minecraft">
       <configuration>
         <autoDetectTypes>
+<<<<<<< Updated upstream:Legacy/debt-collector/debt-collector.iml
           <platformType>PAPER</platformType>
+=======
+          <platformType>SPIGOT</platformType>
+          <platformType>BUKKIT</platformType>
+>>>>>>> Stashed changes:debt-collector/debt-collector.iml
         </autoDetectTypes>
         <projectReimportVersion>1</projectReimportVersion>
       </configuration>

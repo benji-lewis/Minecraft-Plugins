@@ -12,6 +12,7 @@ import uk.co.xfour.protestors.modules.PetaVolunteersModule;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.logging.Level;
 
 /**
  * Monoplugin that hosts configurable protest-themed gameplay modules.
@@ -33,9 +34,13 @@ public class ProtestorsPlugin extends JavaPlugin {
     @Override
     public void onDisable() {
         for (Module module : enabledModules) {
-            module.stop();
             if (module instanceof Listener listener) {
                 HandlerList.unregisterAll(listener);
+            }
+            try {
+                module.stop();
+            } catch (RuntimeException ex) {
+                getLogger().log(Level.SEVERE, "Failed to stop module " + module.getClass().getSimpleName(), ex);
             }
         }
         enabledModules.clear();
@@ -45,7 +50,13 @@ public class ProtestorsPlugin extends JavaPlugin {
         if (!getConfig().getBoolean(configPath, true)) {
             return;
         }
-        module.start();
+        try {
+            module.start();
+        } catch (RuntimeException ex) {
+            // One broken module must not stop the others from loading.
+            getLogger().log(Level.SEVERE, "Failed to start module at " + configPath, ex);
+            return;
+        }
         enabledModules.add(module);
         if (module instanceof Listener listener) {
             getServer().getPluginManager().registerEvents(listener, this);

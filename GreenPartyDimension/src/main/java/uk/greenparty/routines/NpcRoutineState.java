@@ -29,6 +29,14 @@ public class NpcRoutineState {
      */
     private boolean locked;
 
+    /**
+     * Whether this NPC merely takes part in the routine. A routine has exactly one driver
+     * (the NPC whose state executes the step list); every other required NPC is a follower
+     * that is locked for the duration but never executes steps itself. Without this every
+     * participant ran the whole script, so each line was spoken once per NPC.
+     */
+    private boolean follower;
+
     /** Priority of the current routine. Higher priority routines can preempt lower ones. */
     private int priority;
 
@@ -46,6 +54,7 @@ public class NpcRoutineState {
         this.waitTicks = 0;
         this.locked = false;
         this.priority = 0;
+        this.follower = false;
     }
 
     // ─── State Access ─────────────────────────────────────────────────────────
@@ -56,6 +65,24 @@ public class NpcRoutineState {
 
     public boolean isLocked() {
         return locked;
+    }
+
+    /**
+     * Returns whether this NPC only participates in its routine without driving it.
+     *
+     * @return {@code true} if another NPC's state executes the routine's steps
+     */
+    public boolean isFollower() {
+        return follower;
+    }
+
+    /**
+     * Returns whether this state is the one that executes the routine's steps.
+     *
+     * @return {@code true} if a routine is active and this NPC is its driver
+     */
+    public boolean isDriver() {
+        return currentRoutine != null && !follower;
     }
 
     public Routine getCurrentRoutine() {
@@ -76,13 +103,41 @@ public class NpcRoutineState {
 
     // ─── State Mutation ───────────────────────────────────────────────────────
 
+    /**
+     * Starts a routine with this NPC as the driver, using the routine's own priority.
+     *
+     * @param routine the routine to execute
+     */
     public void startRoutine(Routine routine) {
+        startRoutine(routine, routine.getPriority());
+    }
+
+    /**
+     * Starts a routine with this NPC as the driver.
+     *
+     * @param routine  the routine to execute
+     * @param priority the effective priority the routine runs at
+     */
+    public void startRoutine(Routine routine, int priority) {
         this.currentRoutine = routine;
         this.stepIndex = 0;
         this.waitTicks = 0;
         this.locked = true;
-        this.priority = routine.getPriority();
+        this.priority = priority;
+        this.follower = false;
         this.scratch.clear();
+    }
+
+    /**
+     * Locks this NPC into a routine that is driven by another NPC. The NPC counts as busy
+     * (not idle) but its step index never advances.
+     *
+     * @param routine  the routine this NPC takes part in
+     * @param priority the effective priority the routine runs at
+     */
+    public void followRoutine(Routine routine, int priority) {
+        startRoutine(routine, priority);
+        this.follower = true;
     }
 
     public void advanceStep(int pauseTicks) {
@@ -121,6 +176,7 @@ public class NpcRoutineState {
         this.waitTicks = 0;
         this.locked = false;
         this.priority = 0;
+        this.follower = false;
         this.scratch.clear();
     }
 
@@ -153,8 +209,8 @@ public class NpcRoutineState {
     @Override
     public String toString() {
         if (isIdle()) return "Idle";
-        return String.format("Routine='%s' step=%d/%d wait=%d prio=%d locked=%b",
+        return String.format("Routine='%s' step=%d/%d wait=%d prio=%d locked=%b follower=%b",
             currentRoutine.getName(), stepIndex,
-            currentRoutine.getSteps().size(), waitTicks, priority, locked);
+            currentRoutine.getSteps().size(), waitTicks, priority, locked, follower);
     }
 }

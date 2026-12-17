@@ -28,6 +28,8 @@ import java.util.logging.Logger;
  *     cooldown_ticks: 12000
  *     priority: 5
  *     weight: 10
+ *     conditions:            # optional; all must hold for the routine to start
+ *       - "debate_not_active"
  *     steps:
  *       - type: BROADCAST
  *         message: "§2The Council is now in session."
@@ -162,7 +164,17 @@ public class RoutineLoader {
             return null;
         }
 
-        return new Routine(key, description, npcs, duration, cooldown, priority, weight, steps);
+        List<String> conditions = new ArrayList<>();
+        for (String condition : section.getStringList("conditions")) {
+            if (RoutineConditions.isKnown(condition)) {
+                conditions.add(condition.trim().toLowerCase(java.util.Locale.ROOT));
+            } else {
+                log.warning("[RoutineLoader] Routine '" + key + "' lists unknown condition '" + condition
+                    + "' — ignoring it. Known conditions: " + new java.util.TreeSet<>(RoutineConditions.KNOWN));
+            }
+        }
+
+        return new Routine(key, description, npcs, duration, cooldown, priority, weight, steps, conditions);
     }
 
     // ─── Step Factory ─────────────────────────────────────────────────────────
@@ -184,7 +196,8 @@ public class RoutineLoader {
                     yield new MoveToStep(
                         getString(map, "npc"),
                         locationKey,
-                        parseEnum(MoveToStep.Speed.class, getString(map, "speed"), MoveToStep.Speed.WALK)
+                        parseEnum(MoveToStep.Speed.class, getString(map, "speed"), MoveToStep.Speed.WALK),
+                        getBoolean(map, "wait", true)
                     );
                 }
 
@@ -246,10 +259,20 @@ public class RoutineLoader {
                     getBoolean(map, "chat_only", true)
                 );
 
-                case "CONDITIONAL" -> new ConditionalStep(
-                    requireString(map, "condition", routineKey, stepIdx),
-                    getInt(map, "skip_steps", 1)
-                );
+                case "CONDITIONAL" -> {
+                    String condition = requireString(map, "condition", routineKey, stepIdx);
+                    int skipSteps = getInt(map, "skip_steps", 1);
+                    if (!RoutineConditions.isKnown(condition)) {
+                        log.warning("[RoutineLoader] Unknown condition '" + condition + "' in step " + stepIdx
+                            + " of routine '" + routineKey + "' — it will always count as false.");
+                    }
+                    if (skipSteps <= 0) {
+                        log.warning("[RoutineLoader] CONDITIONAL step " + stepIdx + " of routine '" + routineKey
+                            + "' has skip_steps " + skipSteps + " and therefore does nothing. To stop the whole"
+                            + " routine from starting, list the condition under the routine's 'conditions:'.");
+                    }
+                    yield new ConditionalStep(condition, skipSteps);
+                }
 
                 case "CHAIN_ROUTINE" -> new ChainRoutineStep(
                     requireString(map, "routine_name", routineKey, stepIdx),
@@ -322,11 +345,12 @@ public class RoutineLoader {
         if (locationRegistry == null) return;         // no registry yet — skip
         if (key == null) return;                      // missing field caught elsewhere
         if (isCoordinateString(key)) return;          // "x,y,z" literals always valid
-        if (!locationRegistry.has(key)) {
-            log.warning("[RoutineLoader] WARNING: " + field + " '" + key
+        // Structure locations are registered a few seconds after the routines load, so the
+        // built-in names are checked against KnownLocations rather than the (still empty) registry.
+        if (!KnownLocations.isKnown(key) && !locationRegistry.has(key)) {
+            log.warning("[RoutineLoader] " + field + " '" + key
                 + "' in step " + stepIdx + " of routine '" + routineKey
-                + "' is not registered in LocationRegistry. "
-                + "Step will be skipped at runtime if not resolved.");
+                + "' is not a known location — the step will be skipped unless something registers it.");
         }
     }
 
@@ -340,7 +364,7 @@ public class RoutineLoader {
         if (isCoordinateString(key)) return;
         // Skip if it looks like an NPC display name (contains spaces or colour codes)
         if (key.contains(" ") || key.contains("§")) return;
-        if (!locationRegistry.has(key)) {
+        if (!KnownLocations.isKnown(key) && !locationRegistry.has(key)) {
             log.fine("[RoutineLoader] Note: " + field + " '" + key
                 + "' in step " + stepIdx + " of routine '" + routineKey
                 + "' not found in LocationRegistry — may be an NPC name (will be resolved at runtime).");

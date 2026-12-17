@@ -21,6 +21,8 @@ import java.util.List;
  *       cooldown_ticks: 12000   # 10 minutes between repeats
  *       priority: 5             # overrides normal schedule (prio 0)
  *       weight: 10              # relative weight for random scheduling
+ *       conditions:             # optional: all must hold for the routine to start
+ *         - "players_online"
  *       steps:
  *         - type: MOVE_TO
  *           npc: "Councillor Wheatgrass"
@@ -74,11 +76,49 @@ public class Routine {
     /** The ordered list of steps that make up this routine. */
     private final List<RoutineStep> steps;
 
+    /**
+     * Condition names (see {@link RoutineConditions}) that must all hold for the routine to
+     * start, whether the director picks it or it is triggered or chained.
+     */
+    private final List<String> conditions;
+
     // ─── Constructor ──────────────────────────────────────────────────────────
 
+    /**
+     * Creates a routine without start conditions.
+     *
+     * @param name          the routine identifier
+     * @param description   the human-friendly description
+     * @param requiredNpcs  colour-stripped names of the councillors taking part
+     * @param durationTicks the expected duration
+     * @param cooldownTicks the minimum gap between runs
+     * @param priority      the priority level
+     * @param weight        the auto-scheduling weight; zero means never auto-scheduled
+     * @param steps         the ordered steps
+     */
     public Routine(String name, String description, List<String> requiredNpcs,
                    int durationTicks, int cooldownTicks, int priority, int weight,
                    List<RoutineStep> steps) {
+        this(name, description, requiredNpcs, durationTicks, cooldownTicks, priority, weight, steps, List.of());
+    }
+
+    /**
+     * Creates a routine.
+     *
+     * @param name          the routine identifier
+     * @param description   the human-friendly description
+     * @param requiredNpcs  colour-stripped names of the councillors taking part
+     * @param durationTicks the expected duration
+     * @param cooldownTicks the minimum gap between runs
+     * @param priority      the priority level
+     * @param weight        the auto-scheduling weight; zero means never auto-scheduled
+     * @param steps         the ordered steps
+     * @param conditions    condition names that must all hold for the routine to start
+     */
+    public Routine(String name, String description, List<String> requiredNpcs,
+                   int durationTicks, int cooldownTicks, int priority, int weight,
+                   List<RoutineStep> steps, List<String> conditions) {
+        this.conditions = List.copyOf(conditions);
         this.name = name;
         this.description = description;
         this.requiredNpcs = List.copyOf(requiredNpcs);
@@ -99,6 +139,13 @@ public class Routine {
     public int getPriority()               { return priority; }
     public int getWeight()                 { return weight; }
     public List<RoutineStep> getSteps()    { return steps; }
+
+    /**
+     * Returns the conditions that must all hold for the routine to start.
+     *
+     * @return the condition names; empty if the routine can always start
+     */
+    public List<String> getConditions()    { return conditions; }
 
     @Override
     public String toString() {

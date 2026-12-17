@@ -202,8 +202,14 @@ public class MotionManager {
             // "Compost festival" — particles rain down, compost event
             broadcastToDimension("§2§l[MOTION EFFECT] §rCOMPOST FESTIVAL enacted! Particles incoming!");
             for (Player p : inDimension) {
+                // 15 bursts, 2 s apart = the advertised 30 seconds. The task used to run
+                // forever (it was only cancelled when the player logged off).
+                final int[] bursts = {0};
                 Bukkit.getScheduler().runTaskTimer(plugin, t -> {
-                    if (!p.isOnline()) { t.cancel(); return; }
+                    if (!p.isOnline() || bursts[0]++ >= 15 || !verdant.equals(p.getWorld())) {
+                        t.cancel();
+                        return;
+                    }
                     Location loc = p.getLocation().add(0, 3, 0);
                     verdant.spawnParticle(Particle.COMPOSTER, loc, 30, 2.0, 1.0, 2.0, 0.05);
                     verdant.spawnParticle(Particle.HAPPY_VILLAGER, loc.subtract(0, 1, 0), 15, 1.5, 1.0, 1.5, 0.02);
@@ -312,7 +318,15 @@ public class MotionManager {
         public void cancelTask() { if (endTask != null) endTask.cancel(); }
     }
 
+    /**
+     * Cancels the vote timer of the active motion, if any, and discards the motion so a new
+     * one can be raised. (Previously only the timer was cancelled, which left the motion
+     * "active" forever and blocked every later {@code /motion start}.)
+     */
     public void cancelAll() {
-        if (currentMotion != null) currentMotion.cancelTask();
+        if (currentMotion != null) {
+            currentMotion.cancelTask();
+            currentMotion = null;
+        }
     }
 }

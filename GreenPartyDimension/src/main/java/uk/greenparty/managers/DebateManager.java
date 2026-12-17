@@ -141,8 +141,12 @@ public class DebateManager {
     // ─── Scheduling ───────────────────────────────────────────────────────────
 
     private void scheduleNextDebate() {
-        int intervalTicks = plugin.getConfig().getInt("debates.interval-ticks", DEBATE_INTERVAL_TICKS);
+        if (!plugin.getConfig().getBoolean("debates.enabled", true)) return;
+
         int offsetTicks   = getAnnouncementOffsetTicks();
+        // Never schedule the announcement with a zero/negative delay if the config is odd
+        int intervalTicks = Math.max(offsetTicks + 20,
+            plugin.getConfig().getInt("debates.interval-ticks", DEBATE_INTERVAL_TICKS));
 
         // Announce 2 minutes before debate
         announcementTask = Bukkit.getScheduler().runTaskLater(plugin, this::announceDebate,
@@ -152,8 +156,10 @@ public class DebateManager {
     private void announceDebate() {
         World world = plugin.getDimensionManager().getVerdantWorld();
         if (world == null || world.getPlayers().isEmpty()) {
-            // Reschedule without announcing
-            Bukkit.getScheduler().runTaskLater(plugin, this::startDebate, getAnnouncementOffsetTicks());
+            // Nobody is in the dimension: skip this debate entirely and try again next cycle.
+            // (It used to queue an untracked start anyway, which could overlap with a manually
+            // triggered debate and leave two debates — and two schedules — running.)
+            scheduleNextDebate();
             return;
         }
 
@@ -176,7 +182,7 @@ public class DebateManager {
 
         // Start debate after the announcement window
         int offsetTicks = getAnnouncementOffsetTicks();
-        Bukkit.getScheduler().runTaskLater(plugin, this::startDebate, offsetTicks);
+        countdownTask = Bukkit.getScheduler().runTaskLater(plugin, this::startDebate, offsetTicks);
     }
 
     /**
@@ -200,15 +206,23 @@ public class DebateManager {
             p.sendMessage("§e" + debateTitle);
             p.sendMessage("§a" + debatantA + " §7vs §c" + debatantB);
             p.sendMessage("§7Use §a/debate vote <councillor_name>§7 to support a side!");
-            p.sendMessage("§7Winner: §a+20 Green Credits§7 | Loser: §c-5 Green Credits");
+            p.sendMessage("§7Winner: §a+" + plugin.getConfig().getInt("debates.winner-reward", 20)
+                + " Green Credits§7 | Loser: §c-" + plugin.getConfig().getInt("debates.loser-penalty", 5)
+                + " Green Credits");
             p.sendMessage("");
         });
     }
 
     private void startDebate() {
         preDebateCountdown = false;
+        countdownTask = null;
+        if (debateActive) return; // never run two debates at once
+
         World world = plugin.getDimensionManager().getVerdantWorld();
         if (world == null) {
+            debatantA = null;
+            debatantB = null;
+            debateTitle = null;
             scheduleNextDebate();
             return;
         }
@@ -230,6 +244,17 @@ public class DebateManager {
         debateActive = true;
         dialogueLine = 0;
         playerVotes.clear();
+
+        // Hold every councillor in place for the debate. Without this the schedule manager
+        // immediately started walking debaters and audience back to their zones.
+        pausedForDebate.clear();
+        for (Entity npc : getNpcs(world)) {
+            String name = stripColor(npc.getCustomName());
+            if (name != null && !plugin.getNpcScheduleManager().isNpcPaused(name)) {
+                plugin.getNpcScheduleManager().pauseNpc(name);
+                pausedForDebate.add(name);
+            }
+        }
 
         // Move debating NPCs near spawn
         Location spawnLoc = world.getSpawnLocation();
@@ -267,11 +292,22 @@ public class DebateManager {
         }, 20L, 80L); // 4 seconds between lines
     }
 
+    /** Councillors this debate paused in the schedule manager (and must resume). */
+    private final Set<String> pausedForDebate = new HashSet<>();
+
+    private void releaseCouncillors() {
+        if (plugin.getNpcScheduleManager() != null) {
+            pausedForDebate.forEach(plugin.getNpcScheduleManager()::resumeNpc);
+        }
+        pausedForDebate.clear();
+    }
+
     private void endDebate() {
         if (dialogueTask != null) {
             dialogueTask.cancel();
             dialogueTask = null;
         }
+        releaseCouncillors();
 
         World world = plugin.getDimensionManager().getVerdantWorld();
 
@@ -324,8 +360,11 @@ public class DebateManager {
                     plugin.getGreenCreditManager().addCredits(p, winnerReward, "Debate: backed the winner");
                     p.sendMessage("§a+" + winnerReward + " Green Credits! §7You backed the right councillor.");
                 } else {
-                    plugin.getGreenCreditManager().deductCredits(p, loserPenalty);
-                    p.sendMessage("§c-" + loserPenalty + " Green Credits. §7Backing the losing side has consequences.");
+                    if (plugin.getGreenCreditManager().deductCredits(p, loserPenalty)) {
+                        p.sendMessage("§c-" + loserPenalty + " Green Credits. §7Backing the losing side has consequences.");
+                    } else {
+                        p.sendMessage("§7You backed the losing side, but you can't afford the fine. §8The council has noted your poverty.");
+                    }
                 }
             }
         }
@@ -408,7 +447,7 @@ public class DebateManager {
             double radius = 5 + random.nextDouble() * 4;
             double x = center.getX() + Math.cos(angle) * radius;
             double z = center.getZ() + Math.sin(angle) * radius;
-            int y = world.getHighestBlockYAt((int)x, (int)z) + 1;
+            int y = world.getHighestBlockYAt((int) Math.floor(x), (int) Math.floor(z)) + 1;
 
             npc.teleport(new Location(world, x, y, z));
         }
@@ -438,8 +477,8 @@ public class DebateManager {
 
     private List<Entity> getNpcs(World world) {
         List<Entity> result = new ArrayList<>();
-        for (Entity e : world.getEntities()) {
-            if (e.getType() == EntityType.VILLAGER && e.hasMetadata("greenparty_npc")) {
+        for (Entity e : world.getEntitiesByClass(org.bukkit.entity.Villager.class)) {
+            if (e.hasMetadata("greenparty_npc")) {
                 result.add(e);
             }
         }
@@ -467,6 +506,7 @@ public class DebateManager {
      */
     public boolean triggerNow() {
         if (debateActive || preDebateCountdown) return false;
+        if (!plugin.getConfig().getBoolean("debates.enabled", true)) return false;
 
         // Cancel pending scheduled announcement if any
         if (announcementTask != null) {
@@ -501,7 +541,7 @@ public class DebateManager {
 
         // Start debate after the configured announcement window
         int offsetTicks = getAnnouncementOffsetTicks();
-        Bukkit.getScheduler().runTaskLater(plugin, this::startDebate, offsetTicks);
+        countdownTask = Bukkit.getScheduler().runTaskLater(plugin, this::startDebate, offsetTicks);
         return true;
     }
 
@@ -510,5 +550,6 @@ public class DebateManager {
         if (dialogueTask != null) dialogueTask.cancel();
         if (announcementTask != null) announcementTask.cancel();
         if (countdownTask != null) countdownTask.cancel();
+        releaseCouncillors();
     }
 }

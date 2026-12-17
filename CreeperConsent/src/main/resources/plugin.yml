@@ -1,10 +1,11 @@
 name: CreeperConsent
-version: 1.0.0
-main: com.xfour.creeperconsent.CreeperConsent
+version: ${project.version}
+main: uk.co.xfour.creeperconsent.CreeperConsent
 description: Ask players for permission before creepers explode
-authors:
-  - Benji
-api-version: 1.20
+author: xfour
+api-version: '1.21'
 
-commands: {}
-permissions: {}
+permissions:
+  creeperconsent.prompt:
+    description: Creepers ask this player for permission before exploding.
+    default: true

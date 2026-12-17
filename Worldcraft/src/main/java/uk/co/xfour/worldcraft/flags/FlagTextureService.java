@@ -16,6 +16,9 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Handles loading and caching of flag textures for map rendering.
@@ -35,6 +38,7 @@ public class FlagTextureService {
     private final Duration cacheTtl;
     private final TextureMode textureMode;
     private final ProceduralFlagGenerator proceduralFlagGenerator;
+    private final Map<String, Object> codeLocks = new ConcurrentHashMap<>();
 
     /**
      * Creates a new service for loading flag textures.
@@ -55,46 +59,49 @@ public class FlagTextureService {
     /**
      * Loads a flag image for the provided country code.
      *
+     * <p>Unless the mode is {@link TextureMode#PROCEDURAL}, sources are tried in this order: a fresh cached
+     * download, a new download, an expired cached download, and (in {@link TextureMode#HYBRID} mode only) a
+     * procedurally generated flag. If none is available a placeholder image is returned. This method blocks on
+     * network and disk access and must not be called from the server thread.</p>
+     *
      * @param code ISO country code
-     * @return buffered image ready for map rendering
-     * @throws IOException when the image cannot be loaded
+     * @return 128x128 buffered image ready for map rendering
      */
-    public BufferedImage loadFlagImage(String code) throws IOException {
-        BufferedImage source = readFromCache(code);
-        if (source == null) {
-            source = loadFromMode(code);
+    public BufferedImage loadFlagImage(String code) {
+        String key = code.toLowerCase(Locale.ROOT);
+        if (textureMode == TextureMode.PROCEDURAL) {
+            return resizeToMap(proceduralFlagGenerator.generate(key));
         }
-        if (source == null) {
-            return createFallbackImage();
-        }
-        return resizeToMap(source);
-    }
-
-    private BufferedImage loadFromMode(String code) {
-        return switch (textureMode) {
-            case DOWNLOAD -> downloadFlagImage(code);
-            case PROCEDURAL -> proceduralFlagGenerator.generate(code);
-            case HYBRID -> {
-                BufferedImage downloaded = downloadFlagImage(code);
-                yield downloaded != null ? downloaded : proceduralFlagGenerator.generate(code);
+        BufferedImage source;
+        // One load per country at a time, so concurrent requests never read a half-written cache file.
+        synchronized (codeLocks.computeIfAbsent(key, ignored -> new Object())) {
+            Path cachePath = getCachePath(key);
+            boolean cached = Files.exists(cachePath);
+            source = cached && !isCacheExpired(cachePath) ? readFromCache(key) : null;
+            if (source == null) {
+                source = downloadFlagImage(key);
             }
-        };
+            if (source == null && cached) {
+                source = readFromCache(key);
+            }
+        }
+        if (source == null && textureMode == TextureMode.HYBRID) {
+            source = proceduralFlagGenerator.generate(key);
+        }
+        return source == null ? createFallbackImage() : resizeToMap(source);
     }
 
     private BufferedImage readFromCache(String code) {
-        Path cachePath = getCachePath(code);
-        if (Files.exists(cachePath) && !isCacheExpired(cachePath)) {
-            try {
-                return ImageIO.read(cachePath.toFile());
-            } catch (IOException ex) {
-                plugin.getLogger().warning("Worldcraft failed to read cached flag for " + code + ": " + ex.getMessage());
-            }
+        try {
+            return ImageIO.read(getCachePath(code).toFile());
+        } catch (IOException ex) {
+            plugin.getLogger().warning("Worldcraft failed to read cached flag for " + code + ": " + ex.getMessage());
+            return null;
         }
-        return null;
     }
 
     private BufferedImage downloadFlagImage(String code) {
-        String url = urlTemplate.replace("{code}", code.toLowerCase());
+        String url = urlTemplate.replace("{code}", code);
         HttpURLConnection connection = null;
         try {
             connection = (HttpURLConnection) new URL(url).openConnection();
@@ -109,7 +116,7 @@ public class FlagTextureService {
                 }
                 return image;
             }
-        } catch (IOException ex) {
+        } catch (IOException | RuntimeException ex) {
             plugin.getLogger().warning("Worldcraft failed to download flag for " + code + ": " + ex.getMessage());
             return null;
         } finally {
@@ -141,7 +148,7 @@ public class FlagTextureService {
     }
 
     private Path getCachePath(String code) {
-        return plugin.getDataFolder().toPath().resolve("flags").resolve(code.toLowerCase() + ".png");
+        return plugin.getDataFolder().toPath().resolve("flags").resolve(code + ".png");
     }
 
     private boolean isCacheExpired(Path cachePath) {

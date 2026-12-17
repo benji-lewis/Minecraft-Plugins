@@ -32,7 +32,7 @@ public class ProceduralFlagGenerator {
      * @return generated flag texture
      */
     public BufferedImage generate(String code) {
-        long seed = Math.abs(code.toLowerCase(Locale.ROOT).hashCode());
+        long seed = Math.abs((long) code.toLowerCase(Locale.ROOT).hashCode());
         Random random = new Random(seed);
         BufferedImage image = new BufferedImage(SIZE, SIZE, BufferedImage.TYPE_INT_ARGB);
         Graphics2D graphics = image.createGraphics();
@@ -41,12 +41,13 @@ public class ProceduralFlagGenerator {
         int stripeCount = 2 + random.nextInt(2);
         for (int i = 0; i < stripeCount; i++) {
             graphics.setColor(colors.get(i % colors.size()));
+            // The last stripe runs to the edge so no transparent gap is left when SIZE is not divisible.
+            int start = i * (SIZE / stripeCount);
+            int length = i == stripeCount - 1 ? SIZE - start : SIZE / stripeCount;
             if (horizontal) {
-                int stripeHeight = SIZE / stripeCount;
-                graphics.fillRect(0, i * stripeHeight, SIZE, stripeHeight);
+                graphics.fillRect(0, start, SIZE, length);
             } else {
-                int stripeWidth = SIZE / stripeCount;
-                graphics.fillRect(i * stripeWidth, 0, stripeWidth, SIZE);
+                graphics.fillRect(start, 0, length, SIZE);
             }
         }
         if (random.nextBoolean()) {

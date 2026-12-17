@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="GradleSettings">
+    <option name="linkedExternalProjectsSettings">
+      <GradleProjectSettings>
+        <option name="externalProjectPath" value="$PROJECT_DIR$/debt-collector-manual" />
+        <option name="gradleJvm" value="25 (2)" />
+        <option name="modules">
+          <set>
+            <option value="$PROJECT_DIR$/debt-collector-manual" />
+          </set>
+        </option>
+      </GradleProjectSettings>
+      <GradleProjectSettings>
+        <option name="externalProjectPath" value="$PROJECT_DIR$/plugin-template-main" />
+        <option name="modules">
+          <set>
+            <option value="$PROJECT_DIR$/plugin-template-main" />
+          </set>
+        </option>
+      </GradleProjectSettings>
+    </option>
+  </component>
+</project>

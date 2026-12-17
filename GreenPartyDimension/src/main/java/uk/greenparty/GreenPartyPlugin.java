@@ -1,5 +1,7 @@
 package uk.greenparty;
 
+import uk.greenparty.util.AtomicFileWriter;
+
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.reflect.TypeToken;
@@ -10,6 +12,7 @@ import uk.greenparty.listeners.*;
 import uk.greenparty.managers.*;
 import uk.greenparty.managers.NPCScheduleManager;
 import uk.greenparty.routines.LocationRegistry;
+import uk.greenparty.routines.NpcMover;
 import uk.greenparty.routines.RoutineCommand;
 import uk.greenparty.routines.RoutineManager;
 
@@ -65,6 +68,7 @@ public class GreenPartyPlugin extends JavaPlugin {
 
     // ─── Phase 5 Managers ─────────────────────────────────────────────────────
     private LocationRegistry locationRegistry;
+    private NpcMover npcMover;
     private RoutineManager routineManager;
 
     // ─── Phase 4 Managers ─────────────────────────────────────────────────────
@@ -130,6 +134,8 @@ public class GreenPartyPlugin extends JavaPlugin {
         this.questChainManager  = new QuestChainManager(this);
         this.hecklerManager     = new HecklerManager(this);
         this.debateManager      = new DebateManager(this);
+        // One mover walks councillors for both the daily schedule and the routine engine.
+        this.npcMover           = new NpcMover(getLogger());
         this.npcScheduleManager = new NPCScheduleManager(this);
 
         // ─── Phase 5 managers ─────────────────────────────────────────────────
@@ -138,7 +144,7 @@ public class GreenPartyPlugin extends JavaPlugin {
         this.locationRegistry = new LocationRegistry();
         this.locationRegistry.setLogger(getLogger());
 
-        this.routineManager = new RoutineManager(this, locationRegistry);
+        this.routineManager = new RoutineManager(this, locationRegistry, npcMover);
 
         // ─── Phase 4 managers ─────────────────────────────────────────────────
         this.cosmeticsManager    = new CosmeticsManager(this);
@@ -178,10 +184,8 @@ public class GreenPartyPlugin extends JavaPlugin {
         getCommand("debate").setTabCompleter(dc);
 
         // Tab completers
-        ViolationsCommand vc = new ViolationsCommand(this);
-        getCommand("violations").setTabCompleter(vc);
-        MotionCommand mc = new MotionCommand(this);
-        getCommand("motion").setTabCompleter(mc);
+        getCommand("violations").setTabCompleter(new ViolationsCommand(this));
+        getCommand("motion").setTabCompleter(new MotionCommand(this));
 
         // Phase 4 commands
         LeaderboardCommand lbc = new LeaderboardCommand(this);
@@ -209,9 +213,6 @@ public class GreenPartyPlugin extends JavaPlugin {
         RoutineCommand rc = new RoutineCommand(this);
         getCommand("routine").setExecutor(rc);
         getCommand("routine").setTabCompleter(rc);
-        // /npc routine info is routed through existing NpcCommand with sub-delegation
-        // The NpcCommand passes "routine" sub-commands to RoutineCommand
-        nc.setRoutineCommand(rc);
 
         // /customitem give has been folded into /greenparty give (see GreenPartyCommand)
         // CustomItemCommand is retained for backwards compatibility but no longer registered
@@ -223,15 +224,9 @@ public class GreenPartyPlugin extends JavaPlugin {
         Bukkit.getScheduler().runTaskLater(this, () -> {
             org.bukkit.World verdantWorld = dimensionManager.getVerdantWorld();
             if (verdantWorld != null) {
-                structureManager.initialiseStructures(verdantWorld);
-
-                // Register structure locations and light show after build tasks complete.
-                // Structures are built at ticks +30/+60/+90/+120 from dimensionManager init,
-                // so we wait 180 ticks (9 s) for all 4 builds to finish.
-                Bukkit.getScheduler().runTaskLater(this, () -> {
-                    registerLightShowLocations(verdantWorld);
-                    registerAllRoutineLocations(verdantWorld);
-                }, 180L);
+                // Register structure locations and the light show once the builds are done
+                // (immediately when nothing needs building).
+                structureManager.initialiseStructures(verdantWorld, () -> refreshStructureLocations(verdantWorld));
             }
             environmentEffects.startAll();
         }, 10L);
@@ -269,6 +264,7 @@ public class GreenPartyPlugin extends JavaPlugin {
         if (progressionManager != null) progressionManager.saveData();
 
         // Cancel tasks
+        if (questManager != null)      questManager.saveData();
         if (motionManager != null)       motionManager.cancelAll();
         if (announcementManager != null) announcementManager.cancelAll();
         if (violationManager != null)    violationManager.cancelTasks();
@@ -302,7 +298,7 @@ public class GreenPartyPlugin extends JavaPlugin {
                     } catch (IllegalArgumentException ignored) {}
                 }
             }
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             getLogger().severe("[Kidnap] Failed to load kidnapped list: " + e.getMessage());
         }
 
@@ -313,7 +309,7 @@ public class GreenPartyPlugin extends JavaPlugin {
         List<String> raw = kidnappedPlayers.stream()
             .map(UUID::toString)
             .collect(Collectors.toList());
-        try (Writer w = new FileWriter(kidnappedFile)) {
+        try (Writer w = new AtomicFileWriter(kidnappedFile)) {
             gson.toJson(raw, w);
         } catch (IOException e) {
             getLogger().severe("[Kidnap] Failed to save kidnapped list: " + e.getMessage());
@@ -322,6 +318,18 @@ public class GreenPartyPlugin extends JavaPlugin {
 
     public boolean isKidnapped(UUID uuid) {
         return kidnappedPlayers.contains(uuid);
+    }
+
+    /**
+     * Returns whether a player is bound to the Verdant Utopia: either already on the
+     * persistent kidnapped list or named in the {@code kidnap-targets} config list.
+     *
+     * @param player the player to check
+     * @return {@code true} if the player may not leave the dimension
+     */
+    public boolean isConscripted(org.bukkit.entity.Player player) {
+        return isKidnapped(player.getUniqueId())
+            || getKidnapTargets().contains(player.getName().toLowerCase(Locale.ROOT));
     }
 
     public void addKidnapped(UUID uuid) {
@@ -349,7 +357,7 @@ public class GreenPartyPlugin extends JavaPlugin {
             return Collections.emptyList();
         }
         return raw.stream()
-            .map(String::toLowerCase)
+            .map(name -> name.toLowerCase(Locale.ROOT))
             .collect(Collectors.toList());
     }
 
@@ -384,9 +392,28 @@ public class GreenPartyPlugin extends JavaPlugin {
     public RoutineManager getRoutineManager()           { return routineManager; }
     public LocationRegistry getLocationRegistry()       { return locationRegistry; }
 
+    /**
+     * Returns the mover that walks councillors along paths.
+     *
+     * @return the shared mover
+     */
+    public NpcMover getNpcMover()                       { return npcMover; }
+
+    /**
+     * Re-registers everything that depends on where the structures stand: the light show and
+     * the named locations routines use. Called after the structures are built or rebuilt.
+     *
+     * @param world the Verdant Utopia world
+     */
+    public void refreshStructureLocations(org.bukkit.World world) {
+        registerLightShowLocations(world);
+        registerAllRoutineLocations(world);
+    }
+
     // ─── Helpers ──────────────────────────────────────────────────────────────
 
     private void registerLightShowLocations(org.bukkit.World world) {
+        environmentEffects.clearLightShowLocations();
         for (StructureManager.StructureInfo info : structureManager.getAllStructures()) {
             if (info.built) {
                 environmentEffects.addLightShowLocation(
@@ -409,7 +436,7 @@ public class GreenPartyPlugin extends JavaPlugin {
         structureManager.registerLocations(locationRegistry, world);
 
         // 2. Spawn-relative debate / audience podium locations
-        routineManager.registerDebatePodiums(locationRegistry, world);
+        routineManager.registerSpawnLocations(locationRegistry, world);
 
         // 3. Summary log
         int total = locationRegistry.size();

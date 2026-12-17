@@ -173,6 +173,11 @@ public class EnvironmentEffects {
         lightShowLocations.add(loc.clone());
     }
 
+    /** Forgets every light show location (used before they are registered afresh). */
+    public void clearLightShowLocations() {
+        lightShowLocations.clear();
+    }
+
     private void tickLightShow() {
         World world = getVerdantWorld();
         if (world == null) return;

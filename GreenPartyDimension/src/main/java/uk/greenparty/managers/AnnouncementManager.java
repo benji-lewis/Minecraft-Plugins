@@ -74,7 +74,8 @@ public class AnnouncementManager {
         if (configList != null && !configList.isEmpty()) {
             announcements = new ArrayList<>(configList);
         } else {
-            announcements = Arrays.asList(DEFAULT_ANNOUNCEMENTS);
+            // Mutable copy: addAnnouncement() threw UnsupportedOperationException on Arrays.asList
+            announcements = new ArrayList<>(Arrays.asList(DEFAULT_ANNOUNCEMENTS));
         }
 
         plugin.getLogger().info("[Announcements] Loaded " + announcements.size() + " announcements. "
@@ -84,8 +85,10 @@ public class AnnouncementManager {
     // ─── Scheduling ───────────────────────────────────────────────────────────
 
     private void scheduleNextAnnouncement() {
-        long range = Math.max(1, maxIntervalTicks - minIntervalTicks);
-        long delay = minIntervalTicks + (long)(random.nextDouble() * range);
+        // Clamp so a zero/negative interval in config cannot turn this into an every-tick loop
+        long min = Math.max(200L, minIntervalTicks);
+        long range = Math.max(1, maxIntervalTicks - min);
+        long delay = min + (long)(random.nextDouble() * range);
 
         scheduledTask = Bukkit.getScheduler().runTaskLater(plugin, () -> {
             broadcastAnnouncement();
@@ -104,9 +107,8 @@ public class AnnouncementManager {
             }
         }
 
-        if (inDimension.isEmpty()) {
-            plugin.getLogger().info("[Announcements] No players in dimension — skipping announcement.");
-            return;
+        if (inDimension.isEmpty() || announcements.isEmpty()) {
+            return; // nobody to announce to (not worth a log line every few minutes)
         }
 
         // Pick a random announcement

@@ -31,29 +31,6 @@ jobs:
           name: protestors-jar
           path: Protestors/target/protestors-${{ env.PLUGIN_VERSION }}.jar
 
-  deploy-testing:
-    runs-on: ubuntu-latest
-    needs: test-protestors
-    if: github.event_name == 'pull_request'
-    environment: testing
-    env:
-      PLUGIN_VERSION: 1.0.${{ github.run_number }}
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: protestors-jar
-          path: dist
-      - name: Remove previous deployment jar
-        run: rm -f dist/protestors.jar
-      - name: Upload jar to testing server
-        uses: Dylan700/sftp-upload-action@latest
-        with:
-          server: ${{ vars.SFTP_URL }}
-          username: ${{ vars.SFTP_USERNAME }}
-          password: ${{ secrets.SFTP_PASSWORD }}
-          port: ${{ vars.SFTP_PORT }}
-          uploads: ./dist/protestors-${{ env.PLUGIN_VERSION }}.jar => ./plugins/protestors.jar
-
   deploy-production:
     runs-on: ubuntu-latest
     needs: test-protestors

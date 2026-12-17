@@ -6,6 +6,8 @@ import org.bukkit.*;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import uk.greenparty.GreenPartyPlugin;
+import uk.greenparty.util.AtomicFileWriter;
+import uk.greenparty.util.Inventories;
 
 import java.io.*;
 import java.lang.reflect.Type;
@@ -357,7 +359,8 @@ public class QuestChainManager {
             return;
         }
 
-        int step = currentStep.getOrDefault(uuid, 0);
+        // Guard against a saved step index that no longer exists in this version's chain
+        int step = Math.max(0, Math.min(currentStep.getOrDefault(uuid, 0), chain.steps.length - 1));
         QuestStep currentStepDef = chain.steps[step];
         Map<String, Integer> progress = stepProgress.getOrDefault(uuid, new HashMap<>());
 
@@ -425,7 +428,7 @@ public class QuestChainManager {
         if (chain == null) return;
 
         int step = currentStep.getOrDefault(uuid, 0);
-        if (step >= chain.steps.length) return;
+        if (step < 0 || step >= chain.steps.length) return;
 
         QuestStep stepDef = chain.steps[step];
         Map<String, Integer> progress = stepProgress.computeIfAbsent(uuid, k -> new HashMap<>());
@@ -503,7 +506,7 @@ public class QuestChainManager {
                 Material mat = Material.matchMaterial(parts[0]);
                 int qty = parts.length > 1 ? Integer.parseInt(parts[1]) : 1;
                 if (mat != null) {
-                    player.getInventory().addItem(new ItemStack(mat, qty));
+                    Inventories.giveOrDrop(player, new ItemStack(mat, qty));
                     player.sendMessage("§a+" + qty + " §7" + parts[0].toLowerCase().replace("_", " "));
                 }
             } catch (Exception ignored) {}
@@ -547,11 +550,19 @@ public class QuestChainManager {
         player.sendMessage("");
 
         // Bonus GC for completing entire chain
-        int bonusGC = 30;
+        int bonusGC = plugin.getConfig().getInt("quest-chains.chain-completion-bonus", 30);
         plugin.getGreenCreditManager().addCredits(player, bonusGC, "Quest chain completion: " + chain.id);
         player.sendMessage("§2§l BONUS: §a+" + bonusGC + " Green Credits §7for completing the full chain!");
 
         player.playSound(player.getLocation(), Sound.UI_TOAST_CHALLENGE_COMPLETE, 1.0f, 1.0f);
+
+        // Feed the systems that count completed chains. These hooks existed but were never
+        // called, leaving the quests leaderboard empty and three cosmetics unobtainable.
+        int chainsDone = completedChains.get(uuid).size();
+        plugin.getLeaderboardManager().onQuestCompleted(player);
+        plugin.getCosmeticsManager().onQuestChainCompleted(player, chainsDone);
+        plugin.getCosmeticsManager().onQuestCompleted(player,
+            chainsDone + plugin.getQuestManager().getCompletedQuestCount(player));
 
         // Broadcast
         World verdant = plugin.getDimensionManager().getVerdantWorld();
@@ -675,7 +686,7 @@ public class QuestChainManager {
                 try { completedChains.put(UUID.fromString(k), new HashSet<>(v)); } catch (Exception ignored) {}
             });
 
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             plugin.getLogger().severe("[QuestChains] Failed to load data: " + e.getMessage());
         }
     }
@@ -700,7 +711,7 @@ public class QuestChainManager {
             completedChains.forEach((k, v) -> cc.put(k.toString(), new ArrayList<>(v)));
             data.put("completedChains", cc);
 
-            try (Writer w = new FileWriter(dataFile)) {
+            try (Writer w = new AtomicFileWriter(dataFile)) {
                 gson.toJson(data, w);
             }
         } catch (IOException e) {

@@ -6,8 +6,11 @@ import org.bukkit.*;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.*;
+import org.bukkit.persistence.PersistentDataType;
+import java.util.concurrent.ConcurrentHashMap;
 import org.bukkit.scheduler.BukkitTask;
 import uk.greenparty.GreenPartyPlugin;
+import uk.greenparty.util.AtomicFileWriter;
 
 import java.io.*;
 import java.lang.reflect.Type;
@@ -121,10 +124,21 @@ public class CosmeticsManager {
     private final Map<UUID, PlayerCosmeticData> playerData = new HashMap<>();
     private final Map<UUID, BukkitTask> trailTasks = new HashMap<>();
 
+    /**
+     * Chat prefix of each online player with a title equipped. Chat events are fired off the
+     * main thread, so the prefix is published through this concurrent map instead of reading
+     * {@link #playerData} from the chat thread.
+     */
+    private final Map<UUID, String> chatPrefixes = new ConcurrentHashMap<>();
+
+    /** Marks armour pieces created by this manager, so only those are ever replaced or removed. */
+    private final NamespacedKey cosmeticArmorKey;
+
     private int trailIntervalTicks;
 
     public CosmeticsManager(GreenPartyPlugin plugin) {
         this.plugin = plugin;
+        this.cosmeticArmorKey = new NamespacedKey(plugin, "cosmetic_armor");
         loadConfig();
         loadData();
     }
@@ -132,7 +146,8 @@ public class CosmeticsManager {
     // ─── Config ───────────────────────────────────────────────────────────────
 
     private void loadConfig() {
-        trailIntervalTicks = plugin.getConfig().getInt("cosmetics.particle-trail-interval-ticks", 2);
+        // A period below 1 tick makes the scheduler throw when a trail is started
+        trailIntervalTicks = Math.max(1, plugin.getConfig().getInt("cosmetics.particle-trail-interval-ticks", 2));
     }
 
     // ─── API ─────────────────────────────────────────────────────────────────
@@ -142,13 +157,13 @@ public class CosmeticsManager {
         if (def == null) return;
 
         PlayerCosmeticData data = getData(player);
-        if (data.unlocked.contains(cosmeticId)) return;
+        if (data.unlocked.contains(def.id)) return;
 
-        data.unlocked.add(cosmeticId);
+        data.unlocked.add(def.id);
         saveData();
 
         player.sendMessage("§2§l[Cosmetic Unlocked!] §r§a" + def.displayName);
-        player.sendMessage("§7Use §a/cosmetics equip " + cosmeticId + "§7 to apply it.");
+        player.sendMessage("§7Use §a/cosmetics equip " + def.id + "§7 to apply it.");
         player.playSound(player.getLocation(), Sound.UI_TOAST_CHALLENGE_COMPLETE, 0.8f, 1.3f);
     }
 
@@ -172,6 +187,8 @@ public class CosmeticsManager {
             return;
         }
 
+        // Always work with the canonical id: the lookup is case-insensitive, the stored set is not
+        cosmeticId = def.id;
         PlayerCosmeticData data = getData(player);
         if (!data.unlocked.contains(cosmeticId)) {
             player.sendMessage("§cYou haven't unlocked §7" + def.displayName + "§c yet.");
@@ -182,8 +199,11 @@ public class CosmeticsManager {
         switch (def.type) {
             case ARMOR_COLOR -> {
                 data.equippedArmor = cosmeticId;
-                applyArmorColor(player, def.data);
+                int placed = applyArmorColor(player, def.data);
                 player.sendMessage("§2[Cosmetics] §aArmour colour applied: " + def.displayName);
+                if (placed < 4) {
+                    player.sendMessage("§7(Slots where you already wear your own armour were left alone.)");
+                }
             }
             case PARTICLE_TRAIL -> {
                 data.equippedTrail = cosmeticId;
@@ -192,6 +212,7 @@ public class CosmeticsManager {
             }
             case CHAT_TITLE -> {
                 data.equippedTitle = cosmeticId;
+                chatPrefixes.put(player.getUniqueId(), def.data);
                 player.sendMessage("§2[Cosmetics] §aChat title equipped: " + def.displayName);
             }
         }
@@ -209,6 +230,7 @@ public class CosmeticsManager {
         switch (def.type) {
             case ARMOR_COLOR -> {
                 data.equippedArmor = "";
+                removeCosmeticArmor(player);
                 player.sendMessage("§2[Cosmetics] §7Armour colour removed.");
             }
             case PARTICLE_TRAIL -> {
@@ -218,6 +240,7 @@ public class CosmeticsManager {
             }
             case CHAT_TITLE -> {
                 data.equippedTitle = "";
+                chatPrefixes.remove(player.getUniqueId());
                 player.sendMessage("§2[Cosmetics] §7Chat title removed.");
             }
         }
@@ -252,7 +275,14 @@ public class CosmeticsManager {
 
     // ─── Armor Color ─────────────────────────────────────────────────────────
 
-    private void applyArmorColor(Player player, String hexColor) {
+    /**
+     * Puts the dyed cosmetic set on the player. Only empty armour slots and slots that already
+     * hold a cosmetic piece are filled — the player's real armour is never overwritten (it used
+     * to be deleted on equip and again on every login).
+     *
+     * @return the number of slots that now hold a cosmetic piece
+     */
+    private int applyArmorColor(Player player, String hexColor) {
         Color color = hexToColor(hexColor);
         Material[] parts = {Material.LEATHER_HELMET, Material.LEATHER_CHESTPLATE,
             Material.LEATHER_LEGGINGS, Material.LEATHER_BOOTS};
@@ -264,14 +294,42 @@ public class CosmeticsManager {
             LeatherArmorMeta meta = (LeatherArmorMeta) item.getItemMeta();
             meta.setColor(color);
             meta.setDisplayName("§a" + names[i]);
+            meta.getPersistentDataContainer().set(cosmeticArmorKey, PersistentDataType.BYTE, (byte) 1);
             item.setItemMeta(meta);
             armor[i] = item;
         }
 
-        player.getInventory().setHelmet(armor[0]);
-        player.getInventory().setChestplate(armor[1]);
-        player.getInventory().setLeggings(armor[2]);
-        player.getInventory().setBoots(armor[3]);
+        org.bukkit.inventory.PlayerInventory inv = player.getInventory();
+        int placed = 0;
+        if (canReplace(inv.getHelmet()))     { inv.setHelmet(armor[0]);     placed++; }
+        if (canReplace(inv.getChestplate())) { inv.setChestplate(armor[1]); placed++; }
+        if (canReplace(inv.getLeggings()))   { inv.setLeggings(armor[2]);   placed++; }
+        if (canReplace(inv.getBoots()))      { inv.setBoots(armor[3]);      placed++; }
+        return placed;
+    }
+
+    private boolean canReplace(ItemStack current) {
+        return current == null || current.getType().isAir() || isCosmeticArmor(current);
+    }
+
+    /**
+     * Returns whether an item is a cosmetic armour piece created by this manager.
+     *
+     * @param item the item to test; may be {@code null}
+     * @return {@code true} if the item carries the cosmetic marker
+     */
+    public boolean isCosmeticArmor(ItemStack item) {
+        if (item == null || !item.hasItemMeta()) return false;
+        return item.getItemMeta().getPersistentDataContainer().has(cosmeticArmorKey, PersistentDataType.BYTE);
+    }
+
+    /** Takes off every worn cosmetic armour piece (and nothing else). */
+    private void removeCosmeticArmor(Player player) {
+        org.bukkit.inventory.PlayerInventory inv = player.getInventory();
+        if (isCosmeticArmor(inv.getHelmet()))     inv.setHelmet(null);
+        if (isCosmeticArmor(inv.getChestplate())) inv.setChestplate(null);
+        if (isCosmeticArmor(inv.getLeggings()))   inv.setLeggings(null);
+        if (isCosmeticArmor(inv.getBoots()))      inv.setBoots(null);
     }
 
     private Color hexToColor(String hex) {
@@ -337,8 +395,14 @@ public class CosmeticsManager {
         if (task != null) task.cancel();
     }
 
+    /**
+     * Stops the player's trail task and drops their cached chat prefix.
+     *
+     * @param player the player who quit
+     */
     public void onPlayerQuit(Player player) {
         stopTrail(player);
+        chatPrefixes.remove(player.getUniqueId());
     }
 
     public void onPlayerJoin(Player player) {
@@ -352,6 +416,20 @@ public class CosmeticsManager {
             CosmeticDefinition def = getDefinition(data.equippedTrail);
             if (def != null) startTrail(player, def.data);
         }
+        if (!data.equippedTitle.isEmpty()) {
+            CosmeticDefinition def = getDefinition(data.equippedTitle);
+            if (def != null) chatPrefixes.put(player.getUniqueId(), def.data);
+        }
+    }
+
+    /**
+     * Returns the chat prefix of a player's equipped title. Safe to call from any thread.
+     *
+     * @param playerId the player's UUID
+     * @return the prefix including trailing space, or an empty string if no title is equipped
+     */
+    public String getChatPrefix(UUID playerId) {
+        return chatPrefixes.getOrDefault(playerId, "");
     }
 
     public void cancelAll() {
@@ -399,6 +477,7 @@ public class CosmeticsManager {
 
         if (eco >= 50) grantCosmetic(player, "verdant_armor");
         if (gc >= 500) grantCosmetic(player, "emerald_armor");
+        if (gc >= 1000) grantCosmetic(player, "sparkle_trail"); // as its unlock text promises
         if (eco >= 100) grantCosmetic(player, "green_dust");
         if (eco >= 200) grantCosmetic(player, "eco_warrior");
         if (violations >= 50) grantCosmetic(player, "rebel");
@@ -437,11 +516,18 @@ public class CosmeticsManager {
             if (raw != null) {
                 for (Map.Entry<String, PlayerCosmeticData> entry : raw.entrySet()) {
                     try {
-                        playerData.put(UUID.fromString(entry.getKey()), entry.getValue());
+                        PlayerCosmeticData loaded = entry.getValue();
+                        if (loaded == null) continue;
+                        // Gson leaves fields null when the JSON omits them or says null
+                        if (loaded.unlocked == null) loaded.unlocked = new HashSet<>();
+                        if (loaded.equippedTitle == null) loaded.equippedTitle = "";
+                        if (loaded.equippedTrail == null) loaded.equippedTrail = "";
+                        if (loaded.equippedArmor == null) loaded.equippedArmor = "";
+                        playerData.put(UUID.fromString(entry.getKey()), loaded);
                     } catch (IllegalArgumentException ignored) {}
                 }
             }
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             plugin.getLogger().warning("[Cosmetics] Could not load data: " + e.getMessage());
         }
 
@@ -453,7 +539,7 @@ public class CosmeticsManager {
         for (Map.Entry<UUID, PlayerCosmeticData> entry : playerData.entrySet()) {
             raw.put(entry.getKey().toString(), entry.getValue());
         }
-        try (Writer w = new FileWriter(dataFile)) {
+        try (Writer w = new AtomicFileWriter(dataFile)) {
             gson.toJson(raw, w);
         } catch (IOException e) {
             plugin.getLogger().warning("[Cosmetics] Could not save data: " + e.getMessage());

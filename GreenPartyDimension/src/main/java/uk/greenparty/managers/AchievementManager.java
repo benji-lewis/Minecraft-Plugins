@@ -6,6 +6,7 @@ import com.google.gson.reflect.TypeToken;
 import org.bukkit.Sound;
 import org.bukkit.entity.Player;
 import uk.greenparty.GreenPartyPlugin;
+import uk.greenparty.util.AtomicFileWriter;
 
 import java.io.*;
 import java.lang.reflect.Type;
@@ -123,7 +124,7 @@ public class AchievementManager {
                         } catch (IllegalArgumentException ignored) {}
                     }
                 }
-            } catch (IOException e) {
+            } catch (IOException | RuntimeException e) {
                 plugin.getLogger().severe("[Achievements] Failed to load earned data: " + e.getMessage());
             }
         }
@@ -140,7 +141,7 @@ public class AchievementManager {
                         } catch (IllegalArgumentException ignored) {}
                     }
                 }
-            } catch (IOException e) {
+            } catch (IOException | RuntimeException e) {
                 plugin.getLogger().severe("[Achievements] Failed to load counter data: " + e.getMessage());
             }
         }
@@ -160,7 +161,7 @@ public class AchievementManager {
         for (Map.Entry<UUID, Set<String>> e : earned.entrySet()) {
             rawEarned.put(e.getKey().toString(), e.getValue());
         }
-        try (Writer w = new FileWriter(earnedFile)) {
+        try (Writer w = new AtomicFileWriter(earnedFile)) {
             gson.toJson(rawEarned, w);
         } catch (IOException e) {
             plugin.getLogger().severe("[Achievements] Failed to save earned data: " + e.getMessage());
@@ -171,7 +172,7 @@ public class AchievementManager {
         for (Map.Entry<UUID, Map<String, Integer>> e : counters.entrySet()) {
             rawCounters.put(e.getKey().toString(), e.getValue());
         }
-        try (Writer w = new FileWriter(countersFile)) {
+        try (Writer w = new AtomicFileWriter(countersFile)) {
             gson.toJson(rawCounters, w);
         } catch (IOException e) {
             plugin.getLogger().severe("[Achievements] Failed to save counter data: " + e.getMessage());
@@ -226,6 +227,12 @@ public class AchievementManager {
         int totalEarned = incrementCounter(player, "GREEN_CREDITS_TOTAL", 0); // peek
         if (currentBalance > totalEarned) {
             incrementCounter(player, "GREEN_CREDITS_TOTAL", currentBalance - totalEarned);
+        }
+        // Keep the counter the achievement list displays in step with the best balance seen;
+        // it was never written, so /achievements always showed 0/N for Green Tycoon.
+        int best = getCounter(player, "GREEN_CREDITS");
+        if (currentBalance > best) {
+            incrementCounter(player, "GREEN_CREDITS", currentBalance - best);
         }
         checkAndAward(player, "credits_1000", "GREEN_CREDITS", currentBalance);
     }

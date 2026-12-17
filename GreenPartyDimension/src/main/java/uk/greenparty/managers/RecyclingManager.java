@@ -6,6 +6,7 @@ import org.bukkit.entity.*;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.metadata.FixedMetadataValue;
+import org.bukkit.persistence.PersistentDataType;
 import uk.greenparty.GreenPartyPlugin;
 
 import java.util.*;
@@ -33,8 +34,21 @@ public class RecyclingManager {
     // Active recycling bin UUIDs (for quick lookup)
     private final Set<UUID> recyclingBins = new HashSet<>();
 
-    // Metadata key for identifying bins
+    /** Known bins by block position ("x:y:z") — used to drop duplicates stacked on one spot. */
+    private final Map<String, UUID> binsByPosition = new HashMap<>();
+
+    // Metadata key for identifying bins (session-only; kept for compatibility)
     public static final String BIN_META_KEY = "greenparty_recycling_bin";
+
+    /** Custom name given to every bin; also used to recognise bins from older versions. */
+    private static final String BIN_NAME = "§a♻ §2§lRecycling Bin §a♻";
+
+    /**
+     * Persistent marker for bins. Armour stands are saved with the world but Bukkit metadata
+     * is not, so bins used to be unrecognisable after a restart: the old ones stopped working
+     * and a fresh set was spawned on top of them every time.
+     */
+    private final NamespacedKey binKey;
 
     // Config
     private int creditsPerRecycle;
@@ -48,6 +62,7 @@ public class RecyclingManager {
 
     public RecyclingManager(GreenPartyPlugin plugin) {
         this.plugin = plugin;
+        this.binKey = new NamespacedKey(plugin, "recycling_bin");
         loadConfig();
     }
 
@@ -64,15 +79,16 @@ public class RecyclingManager {
 
         if (configTable != null && !configTable.isEmpty()) {
             for (Map<?, ?> entry : configTable) {
-                String materialName = (String) entry.get("material");
-                int weight = entry.containsKey("weight") ? ((Number) entry.get("weight")).intValue() : 10;
-                int amount = entry.containsKey("amount") ? ((Number) entry.get("amount")).intValue() : 1;
-                try {
-                    Material mat = Material.valueOf(materialName.toUpperCase());
-                    dropTable.add(new RecycleEntry(mat, weight, amount, null));
-                } catch (IllegalArgumentException e) {
-                    plugin.getLogger().warning("[Recycling] Unknown material in drop table: " + materialName);
+                // Be forgiving about hand-edited config: a bad entry is skipped, not fatal.
+                Object rawMaterial = entry.get("material");
+                Material mat = rawMaterial == null ? null : Material.matchMaterial(rawMaterial.toString());
+                int weight = entry.get("weight") instanceof Number n ? n.intValue() : 10;
+                int amount = entry.get("amount") instanceof Number n ? n.intValue() : 1;
+                if (mat == null || !mat.isItem() || weight <= 0 || amount <= 0) {
+                    plugin.getLogger().warning("[Recycling] Ignoring invalid drop table entry: " + entry);
+                    continue;
                 }
+                dropTable.add(new RecycleEntry(mat, weight, Math.min(amount, mat.getMaxStackSize()), null));
             }
         }
 
@@ -144,19 +160,15 @@ public class RecyclingManager {
      * Called once the world is ready (from PlayerListener.onPlayerChangedWorld, first entry).
      */
     public void spawnBins(World world) {
-        if (!recyclingBins.isEmpty()) return; // Already spawned
+        if (world == null || binsEnsured) return; // Already done this session
+        binsEnsured = true;
 
-        // Remove any existing bins from a previous session (armor stands tagged with our meta)
-        for (Entity e : world.getEntitiesByClass(ArmorStand.class)) {
-            if (e.hasMetadata(BIN_META_KEY)) {
-                recyclingBins.add(e.getUniqueId());
-                plugin.getLogger().info("[Recycling] Found existing bin at " + e.getLocation().toVector());
-            }
+        // Adopt bins saved with the world by a previous session (and drop stacked duplicates)
+        for (ArmorStand stand : world.getEntitiesByClass(ArmorStand.class)) {
+            handleEntityLoad(stand);
         }
-
         if (!recyclingBins.isEmpty()) {
-            plugin.getLogger().info("[Recycling] Loaded " + recyclingBins.size() + " existing recycling bins.");
-            return;
+            plugin.getLogger().info("[Recycling] Found " + recyclingBins.size() + " existing recycling bins.");
         }
 
         // Spawn bins at configured or default locations
@@ -198,9 +210,48 @@ public class RecyclingManager {
         }
     }
 
+    private boolean binsEnsured = false;
+
+    private static String positionKey(Location loc) {
+        return loc.getBlockX() + ":" + loc.getBlockY() + ":" + loc.getBlockZ();
+    }
+
+    /**
+     * Registers a recycling bin whose chunk has just been loaded, or removes it if another
+     * bin already occupies the same block. Bins created by older plugin versions (which had
+     * no persistent marker) are recognised by their name and upgraded.
+     *
+     * @param entity any entity that has just been loaded
+     */
+    public void handleEntityLoad(Entity entity) {
+        if (!(entity instanceof ArmorStand stand)) return;
+        if (!plugin.getDimensionManager().isVerdantWorld(stand.getWorld())) return;
+
+        boolean tagged = stand.getPersistentDataContainer().has(binKey, PersistentDataType.BYTE);
+        if (!tagged) {
+            if (!BIN_NAME.equals(stand.getCustomName())) return; // not one of ours
+            stand.getPersistentDataContainer().set(binKey, PersistentDataType.BYTE, (byte) 1);
+        }
+
+        String key = positionKey(stand.getLocation());
+        UUID existing = binsByPosition.get(key);
+        if (existing != null && !existing.equals(stand.getUniqueId()) && Bukkit.getEntity(existing) != null) {
+            // A bin is already standing on this block — this one is a leftover duplicate.
+            stand.remove();
+            return;
+        }
+        binsByPosition.put(key, stand.getUniqueId());
+        recyclingBins.add(stand.getUniqueId());
+    }
+
     private void spawnBin(Location loc) {
+        UUID existing = binsByPosition.get(positionKey(loc));
+        if (existing != null && Bukkit.getEntity(existing) != null) {
+            return; // a bin from a previous session is already here
+        }
+
         ArmorStand stand = loc.getWorld().spawn(loc, ArmorStand.class);
-        stand.setCustomName("§a♻ §2§lRecycling Bin §a♻");
+        stand.setCustomName(BIN_NAME);
         stand.setCustomNameVisible(true);
         stand.setGravity(false);
         stand.setInvulnerable(true);
@@ -210,7 +261,9 @@ public class RecyclingManager {
 
         // Mark as recycling bin
         stand.setMetadata(BIN_META_KEY, new FixedMetadataValue(plugin, true));
+        stand.getPersistentDataContainer().set(binKey, PersistentDataType.BYTE, (byte) 1);
         recyclingBins.add(stand.getUniqueId());
+        binsByPosition.put(positionKey(loc), stand.getUniqueId());
 
         plugin.getLogger().info("[Recycling] Spawned bin at " + loc.toVector());
     }
@@ -221,7 +274,8 @@ public class RecyclingManager {
      * Returns true if the given entity is a recycling bin.
      */
     public boolean isRecyclingBin(Entity entity) {
-        return entity instanceof ArmorStand && entity.hasMetadata(BIN_META_KEY);
+        return entity instanceof ArmorStand
+            && entity.getPersistentDataContainer().has(binKey, PersistentDataType.BYTE);
     }
 
     /**
@@ -229,6 +283,7 @@ public class RecyclingManager {
      * Returns the bin entity if found, null otherwise.
      */
     public Entity getNearbyBin(Location loc, double range) {
+        if (loc.getWorld() == null) return null;
         for (Entity e : loc.getWorld().getNearbyEntities(loc, range, range, range)) {
             if (isRecyclingBin(e)) return e;
         }
@@ -240,16 +295,17 @@ public class RecyclingManager {
      * The thrown item is consumed; the player receives a random recycled item.
      */
     public void processRecycle(Player player, Item thrownItem) {
-        // Remove the thrown item
-        thrownItem.remove();
-
         // Pick a random recycled item
         ItemStack reward = pickReward();
 
         if (reward == null) {
+            // Leave the thrown item on the ground — nothing was recycled, so nothing is taken.
             player.sendMessage("§7[Recycling] §cThe recycling bin jammed. Please try again.");
             return;
         }
+
+        // Remove the thrown item
+        thrownItem.remove();
 
         // Drop the item at the bin location (theatrics)
         Location binLoc = thrownItem.getLocation();
@@ -291,7 +347,7 @@ public class RecyclingManager {
         // Increment recycled counter toward Green Tycoon
         plugin.getAchievementManager().incrementCounter(player, "ITEMS_RECYCLED", 1);
 
-        plugin.getLogger().info("[Recycling] " + player.getName() + " recycled item for " + rewardName);
+        plugin.getLogger().fine("[Recycling] " + player.getName() + " recycled item for " + rewardName);
     }
 
     // ─── Weighted Drop Table ──────────────────────────────────────────────────
@@ -300,6 +356,7 @@ public class RecyclingManager {
         if (dropTable.isEmpty()) return new ItemStack(Material.GREEN_DYE, 1);
 
         int totalWeight = dropTable.stream().mapToInt(e -> e.weight).sum();
+        if (totalWeight <= 0) return new ItemStack(Material.GREEN_DYE, 1);
         int roll = random.nextInt(totalWeight);
         int running = 0;
 

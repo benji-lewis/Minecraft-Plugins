@@ -5,8 +5,8 @@ SpaceTravel introduces interplanetary tools such as launch pads and orbital pass
 
 ## Commands
 - `/spacetravel status` - shows which SpaceTravel modules are enabled.
-- `/spacetravel reload` - reloads the SpaceTravel configuration.
-- `/spacetravel give <player> <item> [amount]` - gives SpaceTravel items. Omit `<player>` to give items to yourself.
+- `/spacetravel reload` - reloads the SpaceTravel configuration (operators / `spacetravel.admin` only).
+- `/spacetravel give <player> <item> [amount]` - gives SpaceTravel items, up to 64 at a time. Omit `<player>` to give items to yourself (operators / `spacetravel.admin` only).
 
 ### Available items
 - `launch-pad` - Launch Pad Beacon
@@ -20,9 +20,9 @@ SpaceTravel introduces interplanetary tools such as launch pads and orbital pass
 - `/spacetravel give Jamie asteroid-drill 1`
 
 ## Tips
-- Place launch pads on solid blocks, then right-click the pad to launch (cooldowns apply).
+- Place launch pads like any other block, then right-click the pad to launch (cooldowns apply). Breaking a launch pad returns the Launch Pad Beacon.
 - Orbital docking passes teleport players to generated orbital platforms near spawn.
-- Route charts apply short travel buffs and respect per-player travel windows.
+- Route charts apply short travel buffs and respect per-player travel windows, which carry over server restarts.
 - Space suit repairs consume the configured repair item to refresh oxygen effects.
 - Asteroid drills can trigger bonus yields or hazards depending on server tuning.
 - Crafting recipes remain the default way to obtain these items during normal gameplay.

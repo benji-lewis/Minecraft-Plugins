@@ -5,6 +5,7 @@ import com.google.gson.reflect.TypeToken;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import uk.greenparty.GreenPartyPlugin;
+import uk.greenparty.util.AtomicFileWriter;
 
 import java.io.*;
 import java.lang.reflect.Type;
@@ -16,7 +17,7 @@ import java.util.stream.*;
 /**
  * LeaderboardManager — Phase 4 competitive ranking system.
  *
- * Top 10 players tracked across 5 categories. Updated in real-time.
+ * Every player is tracked across 5 categories; the top N are displayed. Updated in real-time.
  * Monthly resets with rewards for the top 3 environmentally virtuous (or violating) players.
  *
  * "The leaderboard was passed by Motion 112a: Competitive Sustainability Rankings.
@@ -74,7 +75,13 @@ public class LeaderboardManager {
     private String currentMonth = "";
     private boolean monthlyResetEnabled = true;
 
-    private static final int TOP_N = 10;
+    private static final int DEFAULT_TOP_N = 10;
+
+    /** Number of rows shown per board (config: leaderboard.top-count). */
+    private int topN = DEFAULT_TOP_N;
+
+    /** Ticks between syncs from the other managers (config: leaderboard.sync-interval-ticks). */
+    private long syncIntervalTicks = 2400L;
 
     public LeaderboardManager(GreenPartyPlugin plugin) {
         this.plugin = plugin;
@@ -88,6 +95,8 @@ public class LeaderboardManager {
 
     private void loadConfig() {
         monthlyResetEnabled = plugin.getConfig().getBoolean("leaderboard.monthly-reset.enabled", true);
+        topN = Math.max(1, Math.min(50, plugin.getConfig().getInt("leaderboard.top-count", DEFAULT_TOP_N)));
+        syncIntervalTicks = Math.max(200L, plugin.getConfig().getLong("leaderboard.sync-interval-ticks", 2400L));
     }
 
     // ─── Init / Schedule ──────────────────────────────────────────────────────
@@ -105,8 +114,8 @@ public class LeaderboardManager {
     }
 
     private void scheduleRealTimeUpdate() {
-        // Sync live data from managers every 2 minutes
-        Bukkit.getScheduler().runTaskTimer(plugin, this::syncFromManagers, 400L, 2400L);
+        // Sync live data from managers (default every 2 minutes); this is also what saves the boards
+        Bukkit.getScheduler().runTaskTimer(plugin, this::syncFromManagers, 400L, syncIntervalTicks);
     }
 
     // ─── Sync from Managers ───────────────────────────────────────────────────
@@ -131,20 +140,51 @@ public class LeaderboardManager {
         }
     }
 
+    /**
+     * Adds one completed quest (or quest chain) to the player's monthly tally.
+     *
+     * @param player the player who completed it
+     */
     public void onQuestCompleted(Player player) {
-        List<LeaderboardEntry> board = getBoard(Category.QUESTS_COMPLETED);
-        LeaderboardEntry entry = findOrCreate(board, player.getUniqueId().toString(), player.getName());
-        entry.value++;
-        resort(board);
-        saveData();
+        increment(getBoard(Category.QUESTS_COMPLETED), player.getUniqueId().toString(), player.getName(), 1);
     }
 
+    /**
+     * Adds one planted tree to the player's monthly tally. Deliberately does not write to
+     * disk: this runs for every sapling placed, and the periodic sync (and plugin shutdown)
+     * saves the boards.
+     *
+     * @param player the player who planted the sapling
+     */
     public void onTreePlanted(Player player) {
-        List<LeaderboardEntry> board = getBoard(Category.TREES_PLANTED);
-        LeaderboardEntry entry = findOrCreate(board, player.getUniqueId().toString(), player.getName());
-        entry.value++;
+        increment(getBoard(Category.TREES_PLANTED), player.getUniqueId().toString(), player.getName(), 1);
+    }
+
+    /**
+     * Adds {@code delta} to a player's entry on a board, creating the entry if needed, and
+     * re-sorts the board (highest first).
+     *
+     * @param board the board to update
+     * @param uuid  the player's UUID as a string
+     * @param name  the player's current name
+     * @param delta the amount to add
+     */
+    static void increment(List<LeaderboardEntry> board, String uuid, String name, long delta) {
+        LeaderboardEntry entry = findOrCreate(board, uuid, name);
+        entry.value += delta;
+        entry.name = name;
         resort(board);
-        saveData();
+    }
+
+    /**
+     * Returns the first {@code limit} entries of a sorted board.
+     *
+     * @param board the sorted board
+     * @param limit maximum number of entries; values below 0 are treated as 0
+     * @return a copy of the leading entries
+     */
+    static List<LeaderboardEntry> top(List<LeaderboardEntry> board, int limit) {
+        return new ArrayList<>(board.subList(0, Math.max(0, Math.min(limit, board.size()))));
     }
 
     public void updateEntry(Category category, String uuid, String name, long value) {
@@ -159,19 +199,23 @@ public class LeaderboardManager {
         return boards.computeIfAbsent(category.id, k -> new ArrayList<>());
     }
 
-    private LeaderboardEntry findOrCreate(List<LeaderboardEntry> board, String uuid, String name) {
+    private static LeaderboardEntry findOrCreate(List<LeaderboardEntry> board, String uuid, String name) {
         for (LeaderboardEntry e : board) {
-            if (e.uuid.equals(uuid)) return e;
+            if (uuid.equals(e.uuid)) return e;
         }
         LeaderboardEntry entry = new LeaderboardEntry(uuid, name, 0);
         board.add(entry);
         return entry;
     }
 
-    private void resort(List<LeaderboardEntry> board) {
-        board.sort((a, b) -> Long.compare(b.value, a.value)); // highest first
-        // Trim to top N
-        while (board.size() > TOP_N) board.remove(board.size() - 1);
+    /**
+     * Sorts a board highest-first. The board is intentionally NOT trimmed to the displayed
+     * size: trimming dropped whoever was in last place on every update, so on a server with
+     * more players than rows a newcomer's count was thrown away each time and could never
+     * climb onto the trees/quests boards.
+     */
+    private static void resort(List<LeaderboardEntry> board) {
+        board.sort((a, b) -> Long.compare(b.value, a.value)); // highest first (stable)
     }
 
     // ─── Display ──────────────────────────────────────────────────────────────
@@ -189,7 +233,7 @@ public class LeaderboardManager {
             player.sendMessage("§2§l║  §7No data yet. Be the first!");
         } else {
             String[] medals = {"§6①", "§7②", "§8③", "§8④", "§8⑤", "§8⑥", "§8⑦", "§8⑧", "§8⑨", "§8⑩"};
-            for (int i = 0; i < Math.min(board.size(), TOP_N); i++) {
+            for (int i = 0; i < Math.min(board.size(), topN); i++) {
                 LeaderboardEntry e = board.get(i);
                 String medal = i < medals.length ? medals[i] : "§8" + (i + 1) + ".";
                 String valueStr = formatValue(category, e.value);
@@ -235,10 +279,19 @@ public class LeaderboardManager {
         for (Category cat : Category.values()) {
             getBoard(cat).clear();
         }
+        // Record the new month before saving. Saving the old month here meant a restart
+        // before the next check re-ran the reset and paid the rewards a second time.
+        currentMonth = YearMonth.now().toString();
         saveData();
     }
 
     private void giveMonthlyReward(LeaderboardEntry entry, int rank) {
+        java.util.UUID winnerId;
+        try {
+            winnerId = java.util.UUID.fromString(entry.uuid);
+        } catch (IllegalArgumentException | NullPointerException e) {
+            return; // damaged entry in leaderboard.json
+        }
         int bonus;
         String title;
         switch (rank) {
@@ -251,7 +304,7 @@ public class LeaderboardManager {
         }
 
         // Give credits if player is online
-        Player p = Bukkit.getPlayer(java.util.UUID.fromString(entry.uuid));
+        Player p = Bukkit.getPlayer(winnerId);
         if (p != null && p.isOnline()) {
             plugin.getGreenCreditManager().addCredits(p, bonus, "monthly leaderboard rank #" + rank);
             // Grant cosmetic title
@@ -260,8 +313,7 @@ public class LeaderboardManager {
             p.sendMessage("§a+" + bonus + " GC §7+ §2[" + title + "] §7title unlocked!");
         } else {
             // Offline: queue credits
-            plugin.getGreenCreditManager().giveCreditsById(
-                java.util.UUID.fromString(entry.uuid), bonus, "monthly-reward");
+            plugin.getGreenCreditManager().giveCreditsById(winnerId, bonus, "monthly-reward");
         }
 
         plugin.getLogger().info("[Leaderboard] Rank #" + rank + " reward given to " + entry.name
@@ -272,7 +324,7 @@ public class LeaderboardManager {
         if (currentMonth.isEmpty()) return;
         try {
             archiveFile = new File(plugin.getDataFolder(), "leaderboard-archive-" + currentMonth + ".json");
-            try (Writer w = new FileWriter(archiveFile)) {
+            try (Writer w = new AtomicFileWriter(archiveFile)) {
                 gson.toJson(boards, w);
             }
             plugin.getLogger().info("[Leaderboard] Archived month " + currentMonth);
@@ -303,11 +355,14 @@ public class LeaderboardManager {
                 for (Category cat : Category.values()) {
                     if (boardsObj.has(cat.id)) {
                         List<LeaderboardEntry> entries = gson.fromJson(boardsObj.get(cat.id), listType);
-                        if (entries != null) boards.put(cat.id, entries);
+                        if (entries != null) {
+                            entries.removeIf(e -> e == null || e.uuid == null);
+                            boards.put(cat.id, new ArrayList<>(entries));
+                        }
                     }
                 }
             }
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             plugin.getLogger().warning("[Leaderboard] Could not load data: " + e.getMessage());
         }
 
@@ -315,7 +370,7 @@ public class LeaderboardManager {
     }
 
     public void saveData() {
-        try (Writer w = new FileWriter(dataFile)) {
+        try (Writer w = new AtomicFileWriter(dataFile)) {
             JsonObject obj = new JsonObject();
             obj.addProperty("month", currentMonth);
             JsonObject boardsObj = new JsonObject();
@@ -333,9 +388,15 @@ public class LeaderboardManager {
 
     public String getCurrentMonth() { return currentMonth; }
 
+    /**
+     * Returns the leading entries of a category.
+     *
+     * @param category the board
+     * @param limit    maximum number of entries
+     * @return a copy of the top entries, highest first
+     */
     public List<LeaderboardEntry> getTopEntries(Category category, int limit) {
-        List<LeaderboardEntry> board = getBoard(category);
-        return board.subList(0, Math.min(limit, board.size()));
+        return top(getBoard(category), limit);
     }
 
     public int getPlayerRank(Player player, Category category) {

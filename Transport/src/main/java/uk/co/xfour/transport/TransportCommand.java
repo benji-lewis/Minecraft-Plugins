@@ -19,6 +19,11 @@ import uk.co.xfour.transport.modules.Module;
  * Handles the /transport command interactions.
  */
 public final class TransportCommand implements CommandExecutor, TabCompleter {
+    /** Permission required for the reload and give subcommands. */
+    public static final String ADMIN_PERMISSION = "transport.admin";
+    /** Largest amount a single give command may hand out. */
+    public static final int MAX_GIVE_AMOUNT = 64;
+
     private final JavaPlugin plugin;
     private final List<Module> modules;
     private final TransportItemFactory itemFactory;
@@ -28,6 +33,7 @@ public final class TransportCommand implements CommandExecutor, TabCompleter {
      *
      * @param plugin the owning plugin
      * @param modules the configured modules
+     * @param itemFactory the item factory used by the give subcommand
      */
     public TransportCommand(JavaPlugin plugin, List<Module> modules, TransportItemFactory itemFactory) {
         this.plugin = plugin;
@@ -35,10 +41,26 @@ public final class TransportCommand implements CommandExecutor, TabCompleter {
         this.itemFactory = itemFactory;
     }
 
+    /**
+     * Executes the status, reload and give subcommands.
+     *
+     * <p>Status is open to everyone; reload and give require {@link #ADMIN_PERMISSION}.</p>
+     *
+     * @param sender the command sender
+     * @param command the executed command
+     * @param label the alias used
+     * @param args the command arguments
+     * @return always {@code true}, usage errors are reported to the sender directly
+     */
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         if (args.length == 0 || "status".equalsIgnoreCase(args[0])) {
             sendStatus(sender);
+            return true;
+        }
+        if (("reload".equalsIgnoreCase(args[0]) || "give".equalsIgnoreCase(args[0]))
+                && !sender.hasPermission(ADMIN_PERMISSION)) {
+            sender.sendMessage("You do not have permission to use this subcommand.");
             return true;
         }
         if ("reload".equalsIgnoreCase(args[0])) {
@@ -54,12 +76,25 @@ public final class TransportCommand implements CommandExecutor, TabCompleter {
         return true;
     }
 
+    /**
+     * Suggests subcommands, player names and item keys the sender is allowed to use.
+     *
+     * @param sender the command sender
+     * @param command the command being completed
+     * @param alias the alias used
+     * @param args the arguments typed so far
+     * @return the matching suggestions
+     */
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
+        boolean admin = sender.hasPermission(ADMIN_PERMISSION);
         if (args.length == 1) {
-            return List.of("status", "reload", "give").stream()
+            return (admin ? List.of("status", "reload", "give") : List.of("status")).stream()
                     .filter(option -> option.startsWith(args[0].toLowerCase(Locale.ROOT)))
                     .collect(Collectors.toList());
+        }
+        if (!admin) {
+            return List.of();
         }
         if (args.length == 2 && "give".equalsIgnoreCase(args[0])) {
             List<String> options = new ArrayList<>();
@@ -104,7 +139,7 @@ public final class TransportCommand implements CommandExecutor, TabCompleter {
         Player target = null;
         int itemIndex = 1;
         if (args.length >= 3) {
-            Player resolved = Bukkit.getPlayer(args[1]);
+            Player resolved = Bukkit.getPlayerExact(args[1]);
             if (resolved != null) {
                 target = resolved;
                 itemIndex = 2;
@@ -133,15 +168,19 @@ public final class TransportCommand implements CommandExecutor, TabCompleter {
                 return;
             }
         }
-        if (amount <= 0) {
-            sender.sendMessage("Amount must be at least 1.");
+        if (amount <= 0 || amount > MAX_GIVE_AMOUNT) {
+            sender.sendMessage("Amount must be between 1 and " + MAX_GIVE_AMOUNT + ".");
             return;
         }
-        ItemStack item = itemFactory.createItem(type);
-        item.setAmount(amount);
         Player dropTarget = target;
-        target.getInventory().addItem(item).values()
-                .forEach(remaining -> dropTarget.getWorld().dropItemNaturally(dropTarget.getLocation(), remaining));
+        int stackSize = Math.max(1, type.getMaterial().getMaxStackSize());
+        // Hand items out in legal stack sizes so unstackable items are never merged into one slot.
+        for (int remaining = amount; remaining > 0; remaining -= stackSize) {
+            ItemStack item = itemFactory.createItem(type);
+            item.setAmount(Math.min(stackSize, remaining));
+            target.getInventory().addItem(item).values()
+                    .forEach(leftover -> dropTarget.getWorld().dropItemNaturally(dropTarget.getLocation(), leftover));
+        }
         sender.sendMessage("Gave " + amount + " " + type.getDisplayName() + " to " + target.getName() + ".");
         if (!sender.equals(target)) {
             target.sendMessage("You received " + amount + " " + type.getDisplayName() + ".");

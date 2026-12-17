@@ -124,21 +124,24 @@ public class DimensionManager {
         plugin.getLogger().info("Teleporting " + player.getName() + " to Verdant Utopia at "
             + spawnLoc.getBlockX() + ", " + (int)spawnLoc.getY() + ", " + spawnLoc.getBlockZ());
 
-        player.teleport(spawnLoc);
-        displayWelcomeMessage(player);
+        if (player.teleport(spawnLoc)) {
+            displayWelcomeMessage(player);
+        } else {
+            player.sendMessage("§cThe portal fizzled. §7(Another plugin vetoed your travel request.)");
+        }
     }
 
     public void teleportToOverworld(Player player) {
-        World overworld = Bukkit.getWorlds().get(0);
+        World overworld = Bukkit.getWorlds().isEmpty() ? null : Bukkit.getWorlds().get(0);
         if (overworld == null) {
             player.sendMessage("§cCould not find the overworld. Has it been composted?");
             return;
         }
 
+        // The farewell message is sent by PlayerListener when the world change is observed;
+        // sending it here as well made every departure print it twice.
         Location spawnLoc = overworld.getSpawnLocation();
         player.teleport(spawnLoc);
-        player.sendMessage(plugin.getConfig().getString("messages.leave",
-            "§2You have left the Verdant Utopia. §7It files a formal objection."));
     }
 
     private void displayWelcomeMessage(Player player) {

@@ -41,7 +41,9 @@ public class SayStep implements RoutineStep {
     @Override
     public int execute(Entity npc, NpcRoutineState state, RoutineManager manager) {
         Entity speaker = (speakerNpcName != null) ? manager.findNpc(speakerNpcName) : npc;
-        String speakerName = manager.getNpcDisplayName(speaker != null ? speaker : npc);
+        String speakerName = speaker != null
+            ? manager.getNpcDisplayName(speaker)
+            : (speakerNpcName != null ? speakerNpcName : manager.getNpcDisplayName(npc));
 
         String resolved = message
             .replace("{name}", speakerName)
