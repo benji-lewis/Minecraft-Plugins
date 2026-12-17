@@ -45,30 +45,6 @@ jobs:
           echo "**Artifact**: GreenPartyDimension-${PLUGIN_VERSION}.jar" >> "$GITHUB_STEP_SUMMARY"
           echo "**Java version**: 21" >> "$GITHUB_STEP_SUMMARY"
 
-  deploy-testing:
-    runs-on: ubuntu-latest
-    needs: test-greenpartydimension
-    if: github.event_name == 'pull_request'
-    environment: Testing Server
-    env:
-      PLUGIN_VERSION: 1.4.${{ github.run_number }}
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: greenpartydimension-jar
-          path: dist
-      - name: Remove previous deployment jar
-        run: rm -f dist/GreenPartyDimension.jar
-      # Uploading to a fixed remote name replaces the previously deployed version.
-      - name: Upload jar to testing server
-        uses: Dylan700/sftp-upload-action@latest
-        with:
-          server: ${{ vars.SFTP_URL }}
-          username: ${{ vars.SFTP_USERNAME }}
-          password: ${{ secrets.SFTP_PASSWORD }}
-          port: ${{ vars.SFTP_PORT }}
-          uploads: ./dist/GreenPartyDimension-${{ env.PLUGIN_VERSION }}.jar => ./plugins/GreenPartyDimension.jar
-
   deploy-production:
     runs-on: ubuntu-latest
     needs: test-greenpartydimension

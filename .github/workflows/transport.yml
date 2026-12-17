@@ -32,28 +32,6 @@ jobs:
           path: Transport/target/transport-${{ env.PLUGIN_VERSION }}.jar
           if-no-files-found: error
 
-  deploy-testing:
-    runs-on: ubuntu-latest
-    needs: test-transport
-    if: github.event_name == 'pull_request'
-    environment: Testing Server
-    env:
-      PLUGIN_VERSION: 1.0.${{ github.run_number }}
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: transport-jar
-          path: dist
-      # The jar is uploaded to a fixed remote file name, so it overwrites the previously deployed version.
-      - name: Upload jar to testing server
-        uses: Dylan700/sftp-upload-action@latest
-        with:
-          server: ${{ vars.SFTP_URL }}
-          username: ${{ vars.SFTP_USERNAME }}
-          password: ${{ secrets.SFTP_PASSWORD }}
-          port: ${{ vars.SFTP_PORT }}
-          uploads: ./dist/transport-${{ env.PLUGIN_VERSION }}.jar => ./plugins/transport.jar
-
   deploy-production:
     runs-on: ubuntu-latest
     needs: test-transport

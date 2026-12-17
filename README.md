@@ -66,7 +66,7 @@ Builds need a Java 21 (or newer) JDK.
 Every plugin has its own workflow in `.github/workflows/`, triggered by changes to that plugin's folder. Each one:
 - Runs the unit tests and builds the JAR with a unique per-build version
 - Uploads the JAR as a build artifact
-- Deploys to the testing server on pull requests and to production on pushes to `main`
+- Deploys to production on pushes to `main` (pull requests build and test only; there is no testing server)
 
 ---
 
