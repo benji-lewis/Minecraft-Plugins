@@ -39,6 +39,23 @@ public final class KnownLocations {
         put("tree_farm_entrance", -20, 20);
         put("recycling_centre", 15, -30);
         put("recycling_entrance", 15, -34);
+        // Spots that only exist in the current building designs (layout 3)
+        put("chamber_lobby", 5, 0);
+        put("chamber_despatch_box", 6, 4);
+        put("chamber_gallery", 10, 4);
+        put("chamber_gallery_west", 1, 4);
+        put("compost_vats", 28, 7);
+        put("compost_tanks", 32, 9);
+        put("compost_control_desk", 27, 5);
+        put("compost_catwalk", 33, 8);
+        put("tree_farm_cherry", -22, 23);
+        put("tree_farm_spruce", -18, 28);
+        put("tree_farm_potting_bench", -24, 25);
+        put("tree_farm_nursery", -20, 22);
+        put("recycling_bays", 15, -32);
+        put("recycling_baler", 18, -30);
+        put("recycling_reception", 17, -28);
+        put("recycling_loading_dock", 11, -31);
         put("debate_podium_a", -3, 0);
         put("debate_podium_b", 3, 0);
         put("debate_audience_1", 0, 5);

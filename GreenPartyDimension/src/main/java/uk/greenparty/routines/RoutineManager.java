@@ -4,19 +4,20 @@ import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.entity.Entity;
-import org.bukkit.entity.EntityType;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
-import org.bukkit.entity.Villager;
 import org.bukkit.scheduler.BukkitTask;
 import uk.greenparty.GreenPartyPlugin;
+import uk.greenparty.managers.DebateManager;
+import uk.greenparty.managers.HecklerManager;
 import uk.greenparty.routines.pathing.PathNode;
 import uk.greenparty.routines.pathing.WorldWalkGrid;
-import uk.greenparty.routines.steps.GroupSayStep;
+import uk.greenparty.routines.steps.DutyStep;
 import uk.greenparty.routines.steps.MoveToStep;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -29,7 +30,13 @@ import java.util.UUID;
 import java.util.logging.Logger;
 
 /**
- * RoutineManager — the engine that runs the councillors' scripted routines.
+ * RoutineManager — the one system that decides what every councillor is doing.
+ *
+ * <p>Everything a councillor does is a routine run by this engine: a scripted performance
+ * from {@code routines.yml}, a player-voted debate scripted by {@code DebateManager}, or
+ * their ordinary working day (a one-person, low-priority <em>duty</em> routine built from the
+ * {@link DutyRoster}). There is therefore a single scheduler (the director below) and a
+ * single record of who is busy ({@link NpcRoutineState}).</p>
  *
  * <p><b>Execution.</b> A routine is a list of {@link RoutineStep}s performed by a group of
  * councillors. One of them is the <em>driver</em> whose {@link NpcRoutineState} walks through
@@ -40,17 +47,17 @@ import java.util.logging.Logger;
  * walks them along a real path. Consecutive MOVE_TO steps start everyone walking together and
  * the script holds at the next other step until they have arrived.</p>
  *
- * <p><b>Autonomy.</b> A built-in director starts routines by itself while players are in the
- * dimension: after a random pause it draws one of the eligible routines (weight above zero,
- * off cooldown, start conditions met, every councillor loaded and free) in proportion to
- * their weights. Routines that overrun are stopped by a watchdog, and the chunks the
- * councillors perform in are kept loaded while anyone is there to watch.</p>
+ * <p><b>The director.</b> Once a second, while players are in the dimension, the director
+ * (1) puts every idle councillor on duty at the building the roster assigns them, (2) starts
+ * a player-voted debate when one is due, and (3) after a random pause draws one of the
+ * eligible performances (weight above zero, off cooldown, start conditions met, every
+ * councillor loaded and not performing) in proportion to their weights. Performances that
+ * overrun are stopped by a watchdog, and the chunks the councillors work in are kept loaded
+ * while anyone is there to watch.</p>
  *
- * <p><b>Priorities.</b> 0 normal, 5 council routine, 10 debate, 20 emergency. A routine can
- * pre-empt a running routine of lower priority.</p>
- *
- * <p>While a councillor is in a routine the daily schedule ({@code NPCScheduleManager}) leaves
- * them alone; they are handed back when the routine ends.</p>
+ * <p><b>Priorities.</b> 0 duty, 5 council routine, 10 debate, 20 emergency. Duty never blocks
+ * anything; a triggered routine can pre-empt a running performance of lower priority. When a
+ * performance ends its councillors are idle, and the director puts them back on duty.</p>
  */
 public class RoutineManager {
 
@@ -66,7 +73,7 @@ public class RoutineManager {
         CONDITION_FAILED("one of its start conditions is not met"),
         /** None (or, for the director, not all) of its councillors are loaded. */
         NPCS_MISSING("its councillors are not loaded"),
-        /** A councillor is in a routine of the same or higher priority, or in a debate. */
+        /** A councillor is performing in a routine of the same or higher priority. */
         NPCS_BUSY("its councillors are busy");
 
         private final String reason;
@@ -176,6 +183,17 @@ public class RoutineManager {
     private String lastAutoRoutine;
     private double walkSpeed = WALK_SPEED;
 
+    // ─── Duty (the daily roster) ──────────────────────────────────────────────
+
+    /** One in this many checks (one a second per nearby player) makes a councillor speak. */
+    private static final int GREET_CHANCE = 40;
+
+    private boolean dutyEnabled;
+    private double strollSpeed;
+
+    /** The duty period in which each zone's arrival was last announced. */
+    private final Map<DutyRoster.Zone, Long> lastDutyAnnouncement = new EnumMap<>(DutyRoster.Zone.class);
+
     private boolean keepChunksLoaded;
     private final Set<Long> keptChunks = new HashSet<>();
     private int keptForRegistrySize = -1;
@@ -218,6 +236,11 @@ public class RoutineManager {
         keepChunksLoaded = config.getBoolean("routines.keep-chunks-loaded", true);
         double speed = config.getDouble("routines.walk-speed", WALK_SPEED);
         walkSpeed = (speed > 0 && speed <= 1.0) ? speed : WALK_SPEED;
+
+        dutyEnabled = config.getBoolean("npc-schedule.enabled", true);
+        // The roster's speed is configured in blocks per four ticks; the mover works per tick.
+        double stroll = config.getDouble("npc-schedule.movement-speed", 0.22);
+        strollSpeed = ((stroll > 0 && stroll <= 2.0) ? stroll : 0.22) / 4.0;
     }
 
     // ─── Main Tick Loop ───────────────────────────────────────────────────────
@@ -228,7 +251,7 @@ public class RoutineManager {
         // 1. Start any pending routines whose delay has elapsed
         processPendingQueue(currentTick);
 
-        // 2. Advance every walking councillor (routines and the daily schedule alike)
+        // 2. Advance every walking councillor
         mover.tick();
 
         // 3. Once a second: watchdog, chunk keeping and the autonomous director
@@ -259,9 +282,11 @@ public class RoutineManager {
             // cannot continue — release every participant so nobody stays paused forever.
             Entity npc = findNpc(npcName);
             if (npc == null) {
-                log.warning("[RoutineManager] Driver NPC '" + npcName + "' is no longer loaded — stopping routine '"
-                    + routine.getName() + "'.");
-                releaseRoutine(routine);
+                if (!routine.isAmbient()) {
+                    log.warning("[RoutineManager] Driver NPC '" + npcName + "' is no longer loaded — stopping routine '"
+                        + routine.getName() + "'.");
+                }
+                releaseRoutine(routine, false);
                 continue;
             }
 
@@ -294,31 +319,27 @@ public class RoutineManager {
                 continue;
             }
 
-            // Handle GroupSayStep re-entrancy:
-            // GroupSayStep is executed once per dialogue line. It re-enters until done.
-            // When not done: pause, but DON'T advance stepIndex (re-fire same step next time).
-            // When done: advance normally.
-            if (step instanceof GroupSayStep gss) {
-                if (!gss.isDone(state)) {
-                    // Still more lines to speak — stay on this step, just pause
-                    state.setWaitTicksDirect(pauseTicks);
-                } else {
-                    // All lines spoken — reset the per-step scratch so a later GROUP_SAY in the
-                    // same routine starts from its first line, then advance.
-                    gss.reset(state);
-                    state.advanceStep(pauseTicks);
-                }
+            // The step may have ended or replaced the routine (an action that stops it).
+            if (state.getCurrentRoutine() != routine) continue;
+
+            // A step that works in several goes (a conversation spoken line by line, a duty,
+            // a hold) is executed again after its pause instead of being left behind.
+            if (!step.isComplete(state)) {
+                state.setWaitTicksDirect(Math.max(1, pauseTicks));
+                continue;
+            }
+            // Clear the step's scratch so a later step of the same kind starts afresh.
+            step.reset(state);
+
+            // Check if a ConditionalStep set a skip
+            int skipSteps = state.getScratchInt("conditional_skip", 0);
+            if (skipSteps > 0) {
+                state.setScratch("conditional_skip", 0);
+                // Move past the conditional itself, then skip the N steps after it.
+                state.advanceStep(0);
+                state.skipSteps(skipSteps);
             } else {
-                // Check if a ConditionalStep set a skip
-                int skipSteps = state.getScratchInt("conditional_skip", 0);
-                if (skipSteps > 0) {
-                    state.setScratch("conditional_skip", 0);
-                    // Move past the conditional itself, then skip the N steps after it.
-                    state.advanceStep(0);
-                    state.skipSteps(skipSteps);
-                } else {
-                    state.advanceStep(pauseTicks);
-                }
+                state.advanceStep(pauseTicks);
             }
         }
     }
@@ -339,8 +360,9 @@ public class RoutineManager {
     // ─── Director ─────────────────────────────────────────────────────────────
 
     /**
-     * Runs once a second: stops overrunning routines, keeps the performance area loaded and,
-     * when the councillors are free, starts the next routine on its own.
+     * Runs once a second: stops overrunning routines, keeps the performance area loaded, puts
+     * idle councillors on duty, starts a debate when one is due and, when the councillors
+     * are free, starts the next performance on its own.
      */
     private void directorTick(long currentTick) {
         World world = plugin.getDimensionManager().getVerdantWorld();
@@ -355,8 +377,21 @@ public class RoutineManager {
                 log.warning("[RoutineManager] Routine '" + routine.getName() + "' has run for "
                     + (currentTick - started) / 20 + "s (expected ~" + routine.getDurationTicks() / 20
                     + "s) — stopping it.");
-                releaseRoutine(routine);
+                releaseRoutine(routine, false);
             }
+        }
+
+        // Everyone who is not performing goes about their rostered duty.
+        if (audience && dutyEnabled) {
+            assignDuties(world);
+        }
+
+        // A player-voted debate takes the stage as soon as it is due and the stage is free.
+        DebateManager debates = plugin.getDebateManager();
+        boolean stageFree = getRunningRoutines().isEmpty() && pendingQueue.isEmpty();
+        if (debates != null && debates.directorPoll(currentTick, audience, stageFree)) {
+            directorSawActivity = true;
+            return;
         }
 
         if (!autoEnabled) return;
@@ -397,6 +432,68 @@ public class RoutineManager {
         } else {
             nextAutoTick = currentTick + DIRECTOR_RETRY_TICKS;
         }
+    }
+
+    /**
+     * Starts a duty routine for every loaded councillor who is in no routine at all. The
+     * routine has one step that lasts until the roster sends the councillor elsewhere, after
+     * which they are idle again and get the next one here.
+     */
+    private void assignDuties(World world) {
+        long gameTime = world.getGameTime();
+        for (Entity npc : plugin.getNpcManager().getLoadedCouncillors()) {
+            if (npc.getWorld() != world) continue;
+            String name = getNpcDisplayName(npc);
+            NpcRoutineState state = npcStates.computeIfAbsent(name, k -> new NpcRoutineState());
+            if (!state.isIdle()) continue;
+
+            DutyRoster.Zone zone = DutyRoster.zoneAt(name, gameTime);
+            Routine duty = Routine.scripted("duty_" + zone.locationKey(), "On duty at the " + zone.displayName(),
+                List.of(name), (int) DutyRoster.TICKS_PER_SLOT, 0,
+                List.of(new DutyStep(zone, strollSpeed)), true, null);
+            state.startRoutine(duty, 0);
+        }
+    }
+
+    /**
+     * Announces, at most once per zone and duty period and not every time, that councillors
+     * have arrived for duty. Called by {@link DutyStep}.
+     *
+     * @param world the Verdant Utopia world
+     * @param zone  the building they arrived at
+     */
+    public void announceDutyArrival(World world, DutyRoster.Zone zone) {
+        long period = DutyRoster.absoluteSlot(world.getGameTime());
+        Long last = lastDutyAnnouncement.put(zone, period);
+        if (last != null && last == period) return;
+        if (random.nextInt(3) != 0) return;
+        world.getPlayers().forEach(p -> p.sendMessage("§8[Council] §2" + zone.arrivalMessage()));
+    }
+
+    /**
+     * Lets a councillor on duty remark on players standing next to them, now and then.
+     * What is said (and how often per player) is up to {@code HecklerManager}.
+     *
+     * @param npc the councillor
+     */
+    public void greetNearbyPlayers(Entity npc) {
+        HecklerManager heckler = plugin.getHecklerManager();
+        if (heckler == null) return;
+        Location at = npc.getLocation();
+        for (Player player : npc.getWorld().getPlayers()) {
+            if (player.getLocation().distanceSquared(at) < 25.0 && random.nextInt(GREET_CHANCE) == 0) {
+                heckler.greet(getNpcDisplayName(npc), player);
+            }
+        }
+    }
+
+    /**
+     * Returns the current server tick.
+     *
+     * @return the tick counter the engine's timers use
+     */
+    public long currentTick() {
+        return plugin.getServer().getCurrentTick();
     }
 
     /**
@@ -485,6 +582,24 @@ public class RoutineManager {
         }
 
         int effectivePriority = (priority >= 0) ? priority : routine.getPriority();
+        return start(routine, effectivePriority, force);
+    }
+
+    /**
+     * Starts a routine that the plugin scripted itself (see {@link Routine#scripted}), for
+     * example a player-voted debate. The routine does not have to be in the registry. It
+     * interrupts duty and any performance of lower priority; its {@code onEnd} callback is
+     * called when it finishes or is stopped.
+     *
+     * @param routine the scripted routine
+     * @return what happened
+     */
+    public StartResult startScripted(Routine routine) {
+        return start(routine, routine.getPriority(), true);
+    }
+
+    private StartResult start(Routine routine, int effectivePriority, boolean force) {
+        String routineName = routine.getName();
         StartResult check = checkStart(routine, effectivePriority, force, false);
         if (check != StartResult.STARTED) {
             log.fine("[RoutineManager] Routine '" + routineName + "' not started: " + check.reason());
@@ -493,13 +608,17 @@ public class RoutineManager {
 
         List<String> present = presentNpcs(routine);
 
-        // All clear — interrupt any lower-priority routines (as a whole) and start
+        // All clear — take the councillors off duty, interrupt any lower-priority
+        // performance (as a whole) and start
         for (String npcName : present) {
             NpcRoutineState state = npcStates.computeIfAbsent(npcName, k -> new NpcRoutineState());
             if (!state.isIdle()) {
-                log.info("[RoutineManager] Interrupting routine '" + state.getCurrentRoutine().getName()
-                    + "' (preempted by '" + routineName + "')");
-                releaseRoutine(state.getCurrentRoutine());
+                Routine current = state.getCurrentRoutine();
+                if (!current.isAmbient()) {
+                    log.info("[RoutineManager] Interrupting routine '" + current.getName()
+                        + "' (preempted by '" + routineName + "')");
+                }
+                releaseRoutine(current, false);
             }
         }
 
@@ -513,8 +632,7 @@ public class RoutineManager {
                 state.followRoutine(routine, effectivePriority);
             }
 
-            // Tell NPCScheduleManager to stop moving this NPC, and stop any walk in progress
-            plugin.getNpcScheduleManager().pauseNpc(npcName);
+            // Stop any walk still in progress from what they were doing before
             Entity npc = findNpc(npcName);
             if (npc != null) mover.cancel(npc.getUniqueId());
         }
@@ -567,12 +685,9 @@ public class RoutineManager {
 
         for (String npcName : present) {
             NpcRoutineState state = npcStates.get(npcName);
-            boolean inRoutine = state != null && !state.isIdle();
-            if (inRoutine && (forDirector || state.getPriority() >= effectivePriority)) {
-                return StartResult.NPCS_BUSY;
-            }
-            // Paused without being in a routine means another system (a debate) is using them.
-            if (forDirector && !inRoutine && plugin.getNpcScheduleManager().isNpcPaused(npcName)) {
+            boolean idle = state == null || state.isIdle();
+            if (RoutineScheduler.isBusy(idle, !idle && state.getCurrentRoutine().isAmbient(),
+                    idle ? 0 : state.getPriority(), effectivePriority, forDirector)) {
                 return StartResult.NPCS_BUSY;
             }
         }
@@ -593,7 +708,7 @@ public class RoutineManager {
 
     /**
      * Stop the routine a specific NPC is taking part in. Because a routine is a group
-     * performance, this ends it for every participant and returns them all to the schedule.
+     * performance, this ends it for every participant; the director puts them back on duty.
      *
      * @param npcName NPC name (colour codes and case are ignored)
      */
@@ -603,32 +718,59 @@ public class RoutineManager {
 
         log.info("[RoutineManager] Interrupting routine '" + state.getCurrentRoutine().getName()
             + "' (requested for NPC: " + npcName + ")");
-        releaseRoutine(state.getCurrentRoutine());
+        releaseRoutine(state.getCurrentRoutine(), false);
     }
 
     /**
-     * Stops every running routine and forgets queued ones.
+     * Stops every running routine, duty included, and forgets queued ones. While players are
+     * in the dimension the director puts the councillors back on duty a moment later.
      *
-     * @return how many routines were stopped
+     * @return how many performances were stopped (duty routines are not counted)
      */
     public int stopAll() {
-        List<Routine> running = getRunningRoutines();
-        running.forEach(this::releaseRoutine);
+        List<Routine> shows = getRunningRoutines();
+        List<Routine> everything = new ArrayList<>();
+        for (NpcRoutineState state : npcStates.values()) {
+            if (!state.isIdle() && !everything.contains(state.getCurrentRoutine())) {
+                everything.add(state.getCurrentRoutine());
+            }
+        }
+        everything.forEach(routine -> releaseRoutine(routine, false));
         pendingQueue.clear();
-        return running.size();
+        return shows.size();
+    }
+
+    /**
+     * Ends every duty routine so the director starts them afresh. Called when the named
+     * locations have changed (structures built or rebuilt), because a councillor on duty
+     * remembers the spot they were sent to.
+     */
+    public void refreshDuties() {
+        List<Routine> duties = new ArrayList<>();
+        for (NpcRoutineState state : npcStates.values()) {
+            if (!state.isIdle() && state.getCurrentRoutine().isAmbient()) {
+                duties.add(state.getCurrentRoutine());
+            }
+        }
+        duties.forEach(routine -> releaseRoutine(routine, false));
     }
 
     private void completeRoutine(Routine routine) {
-        log.info("[RoutineManager] Routine '" + routine.getName() + "' completed.");
-        lastRunTick.put(routine.getName(), (long) plugin.getServer().getCurrentTick());
-        releaseRoutine(routine);
+        if (!routine.isAmbient()) {
+            log.info("[RoutineManager] Routine '" + routine.getName() + "' completed.");
+            lastRunTick.put(routine.getName(), (long) plugin.getServer().getCurrentTick());
+        }
+        releaseRoutine(routine, true);
     }
 
     /**
      * Ends a routine for every NPC taking part in it: clears their state, cancels their
-     * walks, makes seated NPCs stand up again and hands them back to the schedule.
+     * walks, makes seated NPCs stand up again and tells the routine's owner. The councillors
+     * are idle afterwards; the director puts them on duty.
+     *
+     * @param completed whether the routine ran to its last step
      */
-    private void releaseRoutine(Routine routine) {
+    private void releaseRoutine(Routine routine, boolean completed) {
         if (routine == null) return;
         awaitedWalkers.remove(routine);
         claimedSpots.remove(routine);
@@ -647,8 +789,8 @@ public class RoutineManager {
                     living.setSneaking(false);
                 }
             }
-            plugin.getNpcScheduleManager().resumeNpc(npcName);
         }
+        routine.ended(completed);
     }
 
     /**
@@ -784,27 +926,16 @@ public class RoutineManager {
     // ─── NPC Lookup Helpers ───────────────────────────────────────────────────
 
     /**
-     * Find an NPC entity by stripped name. Returns null if not found in the Verdant world.
-     * Names used by older bundled routines.yml files are mapped to the councillor that
-     * actually exists (see {@link #LEGACY_NPC_ALIASES}).
+     * Finds a councillor by name through {@code NpcManager}'s lookup. Names used by older
+     * bundled routines.yml files are mapped to the councillor that actually exists (see
+     * {@link #LEGACY_NPC_ALIASES}).
      *
      * @param name NPC name; colour codes and case are ignored
      * @return the loaded NPC entity, or {@code null}
      */
     public Entity findNpc(String name) {
         if (name == null) return null;
-        World world = plugin.getDimensionManager().getVerdantWorld();
-        if (world == null) return null;
-        String stripped = resolveAlias(name);
-        for (Entity e : world.getEntitiesByClass(Villager.class)) {
-            if (e.hasMetadata("greenparty_npc")) {
-                String npcName = e.getCustomName();
-                if (npcName != null && npcName.replaceAll("§.", "").equalsIgnoreCase(stripped)) {
-                    return e;
-                }
-            }
-        }
-        return null;
+        return plugin.getNpcManager().findCouncillor(resolveAlias(name));
     }
 
     /**
@@ -957,7 +1088,10 @@ public class RoutineManager {
             case "eco_score_low"     -> getWorldAverageEcoScore(world) < 20;
             case "time_day"          -> world.getTime() < 12000;
             case "time_night"        -> world.getTime() >= 12000;
-            case "debate_not_active" -> !plugin.getDebateManager().isDebateActive();
+            case "debate_not_active" -> {
+                DebateManager debates = plugin.getDebateManager();
+                yield debates == null || !(debates.isDebateActive() || debates.isPreDebateCountdown());
+            }
             default -> {
                 log.warning("[RoutineManager] Unknown condition: " + condition);
                 yield false;
@@ -966,11 +1100,10 @@ public class RoutineManager {
     }
 
     private boolean isPlayerNearAnyNpc(World world, double radius) {
+        List<Entity> councillors = plugin.getNpcManager().getLoadedCouncillors();
         for (Player p : world.getPlayers()) {
-            for (Entity e : world.getEntities()) {
-                if (e.getType() == EntityType.VILLAGER && e.hasMetadata("greenparty_npc")) {
-                    if (p.getLocation().distance(e.getLocation()) <= radius) return true;
-                }
+            for (Entity e : councillors) {
+                if (e.getWorld() == world && p.getLocation().distance(e.getLocation()) <= radius) return true;
             }
         }
         return false;
@@ -1013,18 +1146,47 @@ public class RoutineManager {
     // ─── Director Status ──────────────────────────────────────────────────────
 
     /**
-     * Returns the routines that are being performed right now.
+     * Returns the performances that are running right now. Councillors who are merely on
+     * duty are not included (see {@link #getOnDutyCount()}).
      *
-     * @return the running routines, without duplicates
+     * @return the running performances, without duplicates
      */
     public List<Routine> getRunningRoutines() {
         List<Routine> running = new ArrayList<>();
         for (NpcRoutineState state : npcStates.values()) {
-            if (state.isDriver() && !running.contains(state.getCurrentRoutine())) {
+            if (state.isDriver() && !state.getCurrentRoutine().isAmbient()
+                    && !running.contains(state.getCurrentRoutine())) {
                 running.add(state.getCurrentRoutine());
             }
         }
         return running;
+    }
+
+    /**
+     * Returns how many councillors are on duty (in an ambient routine).
+     *
+     * @return the number of councillors following the daily roster right now
+     */
+    public int getOnDutyCount() {
+        int count = 0;
+        for (NpcRoutineState state : npcStates.values()) {
+            if (!state.isIdle() && state.getCurrentRoutine().isAmbient()) count++;
+        }
+        return count;
+    }
+
+    /**
+     * Describes in a few words what a councillor is doing, for players.
+     *
+     * @param npcName NPC name (colour codes, case and legacy aliases are tolerated)
+     * @return for example {@code "On duty at the Tree Farm"} or
+     *         {@code "Performing: council_session"}
+     */
+    public String describeActivity(String npcName) {
+        NpcRoutineState state = getNpcState(npcName);
+        if (state.isIdle()) return "Between engagements";
+        Routine routine = state.getCurrentRoutine();
+        return routine.isAmbient() ? routine.getDescription() : "Performing: " + routine.getName();
     }
 
     /**

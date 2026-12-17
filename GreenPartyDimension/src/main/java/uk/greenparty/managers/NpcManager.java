@@ -419,6 +419,64 @@ public class NpcManager {
     }
 
     /**
+     * Removes colour codes from a councillor name.
+     *
+     * @param text a name that may contain {@code §} colour codes; may be {@code null}
+     * @return the plain name, or {@code null} if {@code text} was {@code null}
+     */
+    public static String plainName(String text) {
+        return stripColour(text);
+    }
+
+    /**
+     * Finds a councillor of this session by name. This is the single lookup every other
+     * class uses; it does not scan the world.
+     *
+     * @param name the councillor's name; colour codes and case are ignored
+     * @return the councillor's entity if it is currently loaded, otherwise {@code null}
+     */
+    public Entity findCouncillor(String name) {
+        if (name == null) return null;
+        String wanted = stripColour(name).trim();
+        for (Map.Entry<String, UUID> entry : sessionNpcs.entrySet()) {
+            if (entry.getKey().equalsIgnoreCase(wanted)) {
+                Entity entity = Bukkit.getEntity(entry.getValue());
+                return entity != null && entity.isValid() ? entity : null;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Returns every councillor of this session whose chunk is loaded, in spawn order.
+     *
+     * @return the loaded councillors; never {@code null}
+     */
+    public List<Entity> getLoadedCouncillors() {
+        List<Entity> loaded = new ArrayList<>();
+        for (UUID id : sessionNpcs.values()) {
+            Entity entity = Bukkit.getEntity(id);
+            if (entity != null && entity.isValid()) loaded.add(entity);
+        }
+        return loaded;
+    }
+
+    /**
+     * Picks a councillor to attribute a remark to: one that is loaded if possible, otherwise
+     * any name from the roster.
+     *
+     * @return a councillor name without colour codes
+     */
+    public String randomCouncillorName() {
+        List<Entity> loaded = getLoadedCouncillors();
+        if (!loaded.isEmpty()) {
+            String name = stripColour(loaded.get(random.nextInt(loaded.size())).getCustomName());
+            if (name != null) return name;
+        }
+        return CouncilRoster.NAMES.get(random.nextInt(CouncilRoster.NAMES.size()));
+    }
+
+    /**
      * Makes sure the council exists for this session: removes councillors left over from an
      * earlier session in the loaded chunks, then spawns every councillor that has not been
      * spawned yet (or that was killed since). Safe to call repeatedly.
@@ -526,7 +584,7 @@ public class NpcManager {
         villager.setProfession(def.profession);
         villager.setVillagerType(Villager.Type.PLAINS);
         villager.setVillagerLevel(5); // Expert level — they've read the manifesto
-        villager.setAI(false); // Disable AI — NPCScheduleManager drives movement via teleport
+        villager.setAI(false); // No AI: the routine engine moves councillors (NpcMover)
         villager.setInvulnerable(true); // Protected! They're essential staff.
         villager.setSilent(false);
         villager.setRemoveWhenFarAway(false);

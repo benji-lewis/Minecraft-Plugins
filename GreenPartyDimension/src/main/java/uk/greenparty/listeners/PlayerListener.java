@@ -480,10 +480,9 @@ public class PlayerListener implements Listener {
             player.sendMessage("");
             player.sendMessage(name + "§7:");
             player.sendMessage("  §7\"" + dialogue + "\"");
-            // Show zone info from schedule manager
-            String npcNameClean = name.replaceAll("§.", "");
-            String zone = plugin.getNpcScheduleManager().getNpcCurrentZone(npcNameClean);
-            player.sendMessage("  §8[Currently at: " + zone + "]");
+            // What the routine engine has them doing right now
+            String activity = plugin.getRoutineManager().describeActivity(name);
+            player.sendMessage("  §8[" + activity + "]");
             player.sendMessage("");
         }
 

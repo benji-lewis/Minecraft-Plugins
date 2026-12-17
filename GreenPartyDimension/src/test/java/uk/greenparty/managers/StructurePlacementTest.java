@@ -72,4 +72,36 @@ class StructurePlacementTest {
     void medianNeedsAtLeastOneSample() {
         assertThrows(IllegalArgumentException.class, () -> StructurePlacement.median(List.of()));
     }
+
+    @Test
+    void pathsMayReplaceLooseVegetationButNotTreesOrBuildings() {
+        assertTrue(StructurePlacement.isClearableVegetation(Material.SHORT_GRASS));
+        assertTrue(StructurePlacement.isClearableVegetation(Material.POPPY));
+        assertTrue(StructurePlacement.isClearableVegetation(Material.OAK_LEAVES));
+        assertTrue(StructurePlacement.isClearableVegetation(Material.BIRCH_SAPLING));
+        assertFalse(StructurePlacement.isClearableVegetation(Material.OAK_LOG));
+        assertFalse(StructurePlacement.isClearableVegetation(Material.COMPOSTER));
+        assertFalse(StructurePlacement.isClearableVegetation(Material.STONE_BRICKS));
+        assertFalse(StructurePlacement.isClearableVegetation(Material.POTTED_OAK_SAPLING));
+        assertFalse(StructurePlacement.isClearableVegetation(Material.WATER));
+        assertFalse(StructurePlacement.isClearableVegetation(Material.AIR));
+        assertFalse(StructurePlacement.isClearableVegetation(null));
+    }
+
+    @Test
+    void pathSurfacesAreTerrainAndRepeatable() {
+        java.util.Set<Material> seen = java.util.EnumSet.noneOf(Material.class);
+        for (int x = -40; x <= 40; x++) {
+            for (int z = -40; z <= 40; z++) {
+                Material centre = StructurePlacement.pathMaterial(x, z, false);
+                Material edge = StructurePlacement.pathMaterial(x, z, true);
+                // A path must never change what findGroundY measures.
+                assertTrue(StructurePlacement.isTerrain(centre), centre.name());
+                assertTrue(StructurePlacement.isTerrain(edge), edge.name());
+                assertEquals(centre, StructurePlacement.pathMaterial(x, z, false));
+                seen.add(centre);
+            }
+        }
+        assertEquals(java.util.EnumSet.of(Material.DIRT_PATH, Material.GRAVEL, Material.COARSE_DIRT), seen);
+    }
 }

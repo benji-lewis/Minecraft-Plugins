@@ -10,7 +10,6 @@ import org.bukkit.plugin.java.JavaPlugin;
 import uk.greenparty.commands.*;
 import uk.greenparty.listeners.*;
 import uk.greenparty.managers.*;
-import uk.greenparty.managers.NPCScheduleManager;
 import uk.greenparty.routines.LocationRegistry;
 import uk.greenparty.routines.NpcMover;
 import uk.greenparty.routines.RoutineCommand;
@@ -62,7 +61,6 @@ public class GreenPartyPlugin extends JavaPlugin {
 
     // ─── Phase 3 Managers ─────────────────────────────────────────────────────
     private QuestChainManager questChainManager;
-    private NPCScheduleManager npcScheduleManager;
     private DebateManager debateManager;
     private HecklerManager hecklerManager;
 
@@ -134,9 +132,8 @@ public class GreenPartyPlugin extends JavaPlugin {
         this.questChainManager  = new QuestChainManager(this);
         this.hecklerManager     = new HecklerManager(this);
         this.debateManager      = new DebateManager(this);
-        // One mover walks councillors for both the daily schedule and the routine engine.
+        // One mover walks councillors for everything the routine engine has them do.
         this.npcMover           = new NpcMover(getLogger());
-        this.npcScheduleManager = new NPCScheduleManager(this);
 
         // ─── Phase 5 managers ─────────────────────────────────────────────────
         // LocationRegistry is created early so RoutineManager can hold a reference.
@@ -229,6 +226,7 @@ public class GreenPartyPlugin extends JavaPlugin {
                 structureManager.initialiseStructures(verdantWorld, () -> refreshStructureLocations(verdantWorld));
             }
             environmentEffects.startAll();
+            structureManager.startAmbience();
         }, 10L);
 
         getLogger().info("The Verdant Utopia is open! Remember: reduce, reuse, recycle.");
@@ -269,9 +267,9 @@ public class GreenPartyPlugin extends JavaPlugin {
         if (announcementManager != null) announcementManager.cancelAll();
         if (violationManager != null)    violationManager.cancelTasks();
         if (debateManager != null)       debateManager.cancelAll();
-        if (npcScheduleManager != null)  npcScheduleManager.cancelAll();
         if (routineManager != null)      routineManager.cancelAll();
         if (environmentEffects != null)  environmentEffects.stopAll();
+        if (structureManager != null)    structureManager.stopAmbience();
         if (cosmeticsManager != null)    cosmeticsManager.cancelAll();
 
         if (npcManager != null) npcManager.cleanup();
@@ -379,7 +377,6 @@ public class GreenPartyPlugin extends JavaPlugin {
     public AnnouncementManager getAnnouncementManager() { return announcementManager; }
 
     public QuestChainManager getQuestChainManager()   { return questChainManager; }
-    public NPCScheduleManager getNpcScheduleManager() { return npcScheduleManager; }
     public DebateManager getDebateManager()           { return debateManager; }
     public HecklerManager getHecklerManager()         { return hecklerManager; }
 
@@ -437,6 +434,9 @@ public class GreenPartyPlugin extends JavaPlugin {
 
         // 2. Spawn-relative debate / audience podium locations
         routineManager.registerSpawnLocations(locationRegistry, world);
+
+        // Councillors already on duty were sent to the old (or stand-in) spots.
+        routineManager.refreshDuties();
 
         // 3. Summary log
         int total = locationRegistry.size();

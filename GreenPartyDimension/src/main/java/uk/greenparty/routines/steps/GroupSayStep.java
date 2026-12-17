@@ -97,6 +97,11 @@ public class GroupSayStep implements RoutineStep {
         return state.getScratchBool(SCRATCH_DONE, false);
     }
 
+    @Override
+    public boolean isComplete(NpcRoutineState state) {
+        return isDone(state);
+    }
+
     /**
      * Clears this step's progress markers from the routine state. Must be called once the
      * step has finished so that a later GROUP_SAY in the same routine starts at its first
@@ -104,6 +109,7 @@ public class GroupSayStep implements RoutineStep {
      *
      * @param state the routine state the step was executed with
      */
+    @Override
     public void reset(NpcRoutineState state) {
         state.setScratch(SCRATCH_INDEX, 0);
         state.setScratch(SCRATCH_DONE, false);

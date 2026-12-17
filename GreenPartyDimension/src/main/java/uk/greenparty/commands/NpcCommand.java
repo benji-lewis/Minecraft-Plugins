@@ -1,14 +1,19 @@
 package uk.greenparty.commands;
 
+import org.bukkit.Location;
+import org.bukkit.World;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabCompleter;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import uk.greenparty.GreenPartyPlugin;
 import uk.greenparty.managers.CouncilRoster;
+import uk.greenparty.routines.DutyRoster;
 import uk.greenparty.routines.NpcRoutineState;
 import uk.greenparty.routines.Routine;
+import uk.greenparty.routines.RoutineManager;
 import uk.greenparty.routines.RoutineStep;
 
 import java.util.ArrayList;
@@ -19,10 +24,9 @@ import java.util.Locale;
 /**
  * The {@code /npc} command: everything about one councillor in one place.
  *
- * <p>{@code /npc info <name>} shows where the councillor is, their daily schedule and the
- * routine they are performing, if any. {@code /npc routine info <name>} is kept as an alias
- * for the same output; it used to be answered by a second implementation inside the
- * {@code /routine} command.</p>
+ * <p>{@code /npc info <name>} shows where the councillor is, what the routine engine has them
+ * doing right now (their duty or a performance) and their daily roster.
+ * {@code /npc routine info <name>} is kept as an alias for the same output.</p>
  */
 public class NpcCommand implements CommandExecutor, TabCompleter {
 
@@ -39,56 +43,71 @@ public class NpcCommand implements CommandExecutor, TabCompleter {
 
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
-        if (!(sender instanceof Player player)) {
-            sender.sendMessage("§cThis command can only be used by players.");
-            return true;
-        }
-
         // "/npc routine info <name>" is the old spelling of "/npc info <name>".
         String[] effective = (args.length >= 1 && args[0].equalsIgnoreCase("routine"))
             ? Arrays.copyOfRange(args, 1, args.length)
             : args;
 
         if (effective.length < 2 || !effective[0].equalsIgnoreCase("info")) {
-            player.sendMessage("§2§l===== NPC Commands =====");
-            player.sendMessage("§a/npc info <npc_name> §7— where a councillor is, their schedule and current routine");
+            sender.sendMessage("§2§l===== NPC Commands =====");
+            sender.sendMessage("§a/npc info <npc_name> §7— where a councillor is, what they are doing and their roster");
             return true;
         }
 
-        // The schedule manager expects the arguments as ["npc", "info", name...]
-        String[] scheduleArgs = new String[effective.length + 1];
-        scheduleArgs[0] = "npc";
-        System.arraycopy(effective, 0, scheduleArgs, 1, effective.length);
-        plugin.getNpcScheduleManager().handleNpcInfoCommand(player, scheduleArgs);
-
-        sendRoutineState(player, String.join(" ", Arrays.copyOfRange(effective, 1, effective.length)));
+        String query = String.join(" ", Arrays.copyOfRange(effective, 1, effective.length));
+        String npcName = resolveName(query);
+        if (npcName == null) {
+            sender.sendMessage("§cCouncillor not found: §7" + query);
+            sender.sendMessage("§8(They may be at a meeting. Or composting. Probably composting.)");
+            return true;
+        }
+        sendInfo(sender, npcName);
         return true;
     }
 
-    /** Appends the councillor's routine state to the schedule information. */
-    private void sendRoutineState(Player player, String query) {
-        String npcName = resolveName(query);
-        if (npcName == null) {
-            return; // the schedule output has already said the councillor was not found
-        }
-        NpcRoutineState state = plugin.getRoutineManager().getNpcState(npcName);
-        if (state.isIdle()) {
-            player.sendMessage("§aRoutine: §7none §8— following the daily schedule");
-            return;
+    private void sendInfo(CommandSender sender, String npcName) {
+        RoutineManager routines = plugin.getRoutineManager();
+        World world = plugin.getDimensionManager().getVerdantWorld();
+        Entity npc = plugin.getNpcManager().findCouncillor(npcName);
+
+        sender.sendMessage("§2§l===== " + npcName + " =====");
+        if (npc == null) {
+            sender.sendMessage("§aLocation: §7not loaded §8(nobody is near them, or the dimension is empty)");
+        } else {
+            Location at = npc.getLocation();
+            String walking = routines.getMover().isMoving(npc.getUniqueId()) ? " §e(walking)" : "";
+            sender.sendMessage("§aLocation: §7" + at.getBlockX() + ", " + at.getBlockY() + ", " + at.getBlockZ() + walking);
         }
 
-        Routine routine = state.getCurrentRoutine();
-        List<RoutineStep> steps = routine.getSteps();
-        int step = plugin.getRoutineManager().getCurrentStep(routine);
-        player.sendMessage("§aRoutine: §e" + routine.getName() + " §8(" + (state.isFollower() ? "taking part" : "leading")
-            + ", priority " + state.getPriority() + ")");
-        player.sendMessage("§8  " + routine.getDescription());
-        if (step >= 0 && step < steps.size()) {
-            player.sendMessage("§aStep: §7" + (step + 1) + "/" + steps.size() + " §8" + steps.get(step).describe());
+        NpcRoutineState state = routines.getNpcState(npcName);
+        if (state.isIdle()) {
+            sender.sendMessage("§aDoing: §7nothing §8— waiting for the director");
+        } else {
+            Routine routine = state.getCurrentRoutine();
+            if (routine.isAmbient()) {
+                sender.sendMessage("§aDoing: §7" + routine.getDescription());
+            } else {
+                List<RoutineStep> steps = routine.getSteps();
+                int step = routines.getCurrentStep(routine);
+                sender.sendMessage("§aDoing: §e" + routine.getName() + " §8(" + (state.isFollower() ? "taking part" : "leading")
+                    + ", priority " + state.getPriority() + ")");
+                sender.sendMessage("§8  " + routine.getDescription());
+                if (step >= 0 && step < steps.size()) {
+                    sender.sendMessage("§aStep: §7" + (step + 1) + "/" + steps.size() + " §8" + steps.get(step).describe());
+                }
+            }
+        }
+
+        int slot = world == null ? -1 : DutyRoster.hourSlot(world.getGameTime());
+        sender.sendMessage("§aDaily roster §8(when not performing)§a:");
+        List<DutyRoster.Zone> rota = DutyRoster.rota(npcName);
+        for (int i = 0; i < rota.size(); i++) {
+            String marker = (i == slot) ? "§e▶ " : "§8  ";
+            sender.sendMessage(marker + DutyRoster.slotName(i) + ": §7" + rota.get(i).displayName());
         }
     }
 
-    /** Matches a typed name against the roster the same way the schedule lookup does. */
+    /** Matches a typed name (or part of one) against the council roster. */
     private static String resolveName(String query) {
         String wanted = query.toLowerCase(Locale.ROOT);
         for (String name : CouncilRoster.NAMES) {

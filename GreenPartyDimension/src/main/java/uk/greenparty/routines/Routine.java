@@ -1,6 +1,7 @@
 package uk.greenparty.routines;
 
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * Routine — A named, reusable scripted sequence for one or more NPCs.
@@ -82,6 +83,16 @@ public class Routine {
      */
     private final List<String> conditions;
 
+    /**
+     * Whether this is background activity (a councillor on duty) rather than a performance.
+     * Ambient routines never block a performance, are exempt from the watchdog and are not
+     * listed as running shows.
+     */
+    private final boolean ambient;
+
+    /** Called once when the routine ends; receives whether it ran to its last step. */
+    private final Consumer<Boolean> onEnd;
+
     // ─── Constructor ──────────────────────────────────────────────────────────
 
     /**
@@ -118,6 +129,15 @@ public class Routine {
     public Routine(String name, String description, List<String> requiredNpcs,
                    int durationTicks, int cooldownTicks, int priority, int weight,
                    List<RoutineStep> steps, List<String> conditions) {
+        this(name, description, requiredNpcs, durationTicks, cooldownTicks, priority, weight, steps, conditions,
+            false, null);
+    }
+
+    private Routine(String name, String description, List<String> requiredNpcs,
+                    int durationTicks, int cooldownTicks, int priority, int weight,
+                    List<RoutineStep> steps, List<String> conditions, boolean ambient, Consumer<Boolean> onEnd) {
+        this.ambient = ambient;
+        this.onEnd = onEnd;
         this.conditions = List.copyOf(conditions);
         this.name = name;
         this.description = description;
@@ -127,6 +147,51 @@ public class Routine {
         this.priority = priority;
         this.weight = weight;
         this.steps = List.copyOf(steps);
+    }
+
+    /**
+     * Creates a routine that the plugin scripts itself instead of loading it from
+     * {@code routines.yml}: a councillor's duty or a player-voted debate. Such a routine is
+     * handed to {@link RoutineManager#startScripted}; it has no cooldown, no weight and no
+     * start conditions because its owner decides when it runs.
+     *
+     * @param name          the name shown by {@code /routine status} and {@code /npc info}
+     * @param description   what the councillors are doing
+     * @param requiredNpcs  colour-stripped names of the councillors taking part; the first
+     *                      one that is loaded drives the script
+     * @param durationTicks the expected duration, for the overrun watchdog
+     * @param priority      the priority level
+     * @param steps         the ordered steps
+     * @param ambient       {@code true} for background activity that any performance may
+     *                      interrupt
+     * @param onEnd         called once when the routine ends, with {@code true} if it ran to
+     *                      its last step and {@code false} if it was stopped; may be
+     *                      {@code null}
+     * @return the routine
+     */
+    public static Routine scripted(String name, String description, List<String> requiredNpcs,
+                                   int durationTicks, int priority, List<RoutineStep> steps,
+                                   boolean ambient, Consumer<Boolean> onEnd) {
+        return new Routine(name, description, requiredNpcs, durationTicks, 0, priority, 0, steps, List.of(),
+            ambient, onEnd);
+    }
+
+    /**
+     * Returns whether this is background activity rather than a performance.
+     *
+     * @return {@code true} for a duty routine
+     */
+    public boolean isAmbient() {
+        return ambient;
+    }
+
+    /**
+     * Tells the routine's owner that it has ended. Called by the routine engine only.
+     *
+     * @param completed whether the routine ran to its last step
+     */
+    void ended(boolean completed) {
+        if (onEnd != null) onEnd.accept(completed);
     }
 
     // ─── Accessors ────────────────────────────────────────────────────────────

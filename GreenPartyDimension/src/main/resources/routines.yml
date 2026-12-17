@@ -33,6 +33,11 @@
 #   chamber_seat_1..6, compost_entrance, compost_processing, tree_farm_entrance, tree_farm,
 #   tree_farm_centre, tree_farm_oak, tree_farm_birch, recycling_entrance, recycling_centre,
 #   debate_podium_a, debate_podium_b, debate_audience_1..4   (see /location list)
+# Only in the current building designs (after /structure rebuild on an older server):
+#   chamber_lobby, chamber_despatch_box, chamber_gallery, chamber_gallery_west,
+#   compost_vats, compost_tanks, compost_control_desk, compost_catwalk,
+#   tree_farm_cherry, tree_farm_spruce, tree_farm_potting_bench, tree_farm_nursery,
+#   recycling_bays, recycling_baler, recycling_reception, recycling_loading_dock
 #
 # Timing guide:
 #   20 ticks  = 1 second

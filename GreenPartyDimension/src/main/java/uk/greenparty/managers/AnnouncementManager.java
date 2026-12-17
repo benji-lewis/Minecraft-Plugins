@@ -164,10 +164,8 @@ public class AnnouncementManager {
         // Find councillor NPCs
         List<Location> showLocations = new ArrayList<>();
 
-        for (Entity e : verdant.getEntitiesByClass(Villager.class)) {
-            if (e.hasMetadata("greenparty_npc")) {
-                showLocations.add(e.getLocation().clone().add(0, 1, 0));
-            }
+        for (Entity e : plugin.getNpcManager().getLoadedCouncillors()) {
+            showLocations.add(e.getLocation().clone().add(0, 1, 0));
         }
 
         // Fallback to spawn if no NPCs

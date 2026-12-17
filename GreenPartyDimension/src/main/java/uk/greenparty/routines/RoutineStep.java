@@ -39,6 +39,30 @@ public interface RoutineStep {
      */
     String describe();
 
+    /**
+     * Tells the engine whether this step is finished after an {@link #execute} call.
+     *
+     * <p>Most steps do their work in one go and are always complete. A step that works in
+     * several goes (a conversation spoken line by line, a councillor on duty, a hold) returns
+     * {@code false}; the engine then waits for the returned pause and executes the same step
+     * again instead of moving on.</p>
+     *
+     * @param state the routine state the step was executed with
+     * @return {@code true} if the routine should advance to the next step
+     */
+    default boolean isComplete(NpcRoutineState state) {
+        return true;
+    }
+
+    /**
+     * Clears whatever this step keeps in the routine state. Called once when the step has
+     * completed, so a later step of the same kind starts afresh.
+     *
+     * @param state the routine state the step was executed with
+     */
+    default void reset(NpcRoutineState state) {
+    }
+
     // ─── Step Type Enum ───────────────────────────────────────────────────────
 
     enum StepType {
@@ -54,5 +78,8 @@ public interface RoutineStep {
         BROADCAST,     // Server-wide or world chat message
         CONDITIONAL,   // Skip next N steps if a named condition is false
         CHAIN_ROUTINE, // Queue another named routine after this one (for chaining/nesting)
+        DUTY,          // (code only) A councillor's ordinary day at a rostered building
+        ACTION,        // (code only) Run plugin code, e.g. open a debate's vote
+        HOLD,          // (code only) Wait until something outside the script is true
     }
 }

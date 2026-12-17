@@ -1,8 +1,6 @@
 package uk.greenparty.managers;
 
 import org.bukkit.*;
-import org.bukkit.entity.Entity;
-import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
 import uk.greenparty.GreenPartyPlugin;
 
@@ -18,6 +16,10 @@ import java.util.*;
  * - Players breaking "bad" blocks (coal, logs, etc.) → insults
  * - Players planting trees → praise
  * - High-violation players → more frequent and more pointed commentary
+ *
+ * It also holds what a councillor says when a player walks up to them while they are on duty
+ * ({@link #greet}), so every remark a councillor makes about a player comes from this class
+ * and shares one cooldown.
  *
  * Heckling is rate-limited to once per 30 seconds per player to prevent
  * "council comment fatigue" (a real concern, according to Motion 97a).
@@ -112,6 +114,24 @@ public class HecklerManager {
         "§a§l%s: §r§a%s §7has exceeded the Green Standard! A commendation is being drafted!",
         "§a%s: §7I've never seen eco-score numbers like this. %s is basically the dimension now.",
         "§a%s (weeping slightly): §7%s. Thank you. On behalf of every composter in this dimension.",
+    };
+
+    // Greetings when a councillor on duty meets a player with a good eco-score
+    private static final String[] GREET_HIGH_ECO = {
+        "§a%s says: Ah, %s! A true environmental champion walks among us!",
+        "§a%s says: The Council notes your exemplary green credentials, %s!",
+        "§a%s says: Oh, %s! Your eco-score fills my heart with renewable energy!",
+        "§a%s says: Brilliant work, %s! You're practically a composter yourself!",
+        "§a%s says: The Greenness Index just ticked up. That was you, %s. Well done.",
+    };
+
+    // ...and with a bad one
+    private static final String[] HECKLE_LOW_ECO = {
+        "§c%s says: Hmm. §7I see your eco-score is... disappointing, %s.",
+        "§c%s says: §7%s! The council is watching your environmental record. Closely.",
+        "§c%s says: I've filed a pre-emptive violation notice for %s. Just in case.",
+        "§c%s says: §7The Greenness Index dips whenever you walk by, %s. Interesting.",
+        "§c%s says: §7I don't want to alarm you, %s, but your carbon footprint is showing.",
     };
 
     /** Per-player cooldown between heckles in milliseconds (config: heckler.cooldown-ms). */
@@ -217,6 +237,26 @@ public class HecklerManager {
         markHeckled(player);
     }
 
+    /**
+     * A councillor on duty notices a player standing next to them and says something about
+     * their eco-score, to that player only. Subject to the same per-player cooldown as every
+     * other remark.
+     *
+     * @param councillorName the councillor's name without colour codes
+     * @param player         the player they have noticed
+     * @return {@code true} if something was said
+     */
+    public boolean greet(String councillorName, Player player) {
+        if (!isEnabled()) return false;
+        if (isOnCooldown(player)) return false;
+
+        int ecoScore = plugin.getEcoScoreManager().getEcoScore(player);
+        String[] lines = ecoScore >= 50 ? GREET_HIGH_ECO : HECKLE_LOW_ECO;
+        player.sendMessage(String.format(lines[random.nextInt(lines.length)], councillorName, player.getName()));
+        markHeckled(player);
+        return true;
+    }
+
     // ─── Helpers ──────────────────────────────────────────────────────────────
 
     private boolean isOnCooldown(Player player) {
@@ -238,29 +278,7 @@ public class HecklerManager {
     }
 
     private String getRandomNpcName() {
-        // Try to get a real NPC name from the world
-        World world = plugin.getDimensionManager().getVerdantWorld();
-        if (world != null) {
-            List<Entity> npcs = new ArrayList<>();
-            for (Entity e : world.getEntitiesByClass(org.bukkit.entity.Villager.class)) {
-                if (e.hasMetadata("greenparty_npc")) {
-                    npcs.add(e);
-                }
-            }
-            if (!npcs.isEmpty()) {
-                Entity npc = npcs.get(random.nextInt(npcs.size()));
-                String raw = npc.getCustomName();
-                if (raw != null) return raw.replaceAll("§.", "");
-            }
-        }
-
-        // Fallback names
-        String[] fallback = {
-            "Councillor Wheatgrass", "Recycling Evangelist Bramble",
-            "Elder Composting Sage Fern", "Protest Coordinator Meadow",
-            "Environmental Auditor Clover", "Sustainability Guru Moss"
-        };
-        return fallback[random.nextInt(fallback.length)];
+        return plugin.getNpcManager().randomCouncillorName();
     }
 
     public static Set<Material> getBadBlocks() {
