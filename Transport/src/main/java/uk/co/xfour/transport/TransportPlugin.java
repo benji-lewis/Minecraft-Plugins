@@ -26,7 +26,7 @@ public final class TransportPlugin extends JavaPlugin {
      */
     @Override
     public void onEnable() {
-        saveDefaultConfig();
+        ResourceUpdater.update(this, "config.yml");
         Logger logger = getLogger();
 
         boolean spaceTravelAvailable = Bukkit.getPluginManager().isPluginEnabled("SpaceTravel");

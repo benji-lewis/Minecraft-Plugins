@@ -23,7 +23,7 @@ public final class SpaceTravelPlugin extends JavaPlugin {
      */
     @Override
     public void onEnable() {
-        saveDefaultConfig();
+        ResourceUpdater.update(this, "config.yml");
 
         SpaceTravelItemFactory itemFactory = new SpaceTravelItemFactory(this);
         recipeRegistry = new SpaceTravelRecipeRegistry(this, itemFactory);

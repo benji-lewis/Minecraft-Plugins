@@ -23,7 +23,7 @@ Compatible with **Geyser** for cross-platform (Java + Bedrock) play. Because the
    ```
 
    Keep exactly one GreenPartyDimension jar in `plugins/` (CI deploys to the fixed name
-   `GreenPartyDimension.jar`; remove any older, differently named copy).
+   `GreenPartyDimension.jar`, staging updates in `plugins/update/` for the next restart; remove any older, differently named copy). On start the plugin merges new options into your existing `config.yml` and `routines.yml`, keeping your values and saving the previous file as `.bak`.
 
 3. **Start/restart your server.**
 

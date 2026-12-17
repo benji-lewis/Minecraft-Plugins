@@ -25,7 +25,7 @@ public final class FurniturePlugin extends JavaPlugin {
 
     @Override
     public void onEnable() {
-        saveDefaultConfig();
+        ResourceUpdater.update(this, "config.yml");
 
         itemFactory = new FurnitureItemFactory(this);
         recipeRegistry = new FurnitureRecipeRegistry(this, itemFactory);
