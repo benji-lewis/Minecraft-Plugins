@@ -1,6 +1,8 @@
 package uk.greenparty.routines;
 
-import org.bukkit.*;
+import org.bukkit.Bukkit;
+import org.bukkit.Location;
+import org.bukkit.World;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.LivingEntity;
@@ -8,54 +10,89 @@ import org.bukkit.entity.Player;
 import org.bukkit.entity.Villager;
 import org.bukkit.scheduler.BukkitTask;
 import uk.greenparty.GreenPartyPlugin;
+import uk.greenparty.routines.pathing.PathNode;
+import uk.greenparty.routines.pathing.WorldWalkGrid;
 import uk.greenparty.routines.steps.GroupSayStep;
-import uk.greenparty.routines.steps.ConditionalStep;
+import uk.greenparty.routines.steps.MoveToStep;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Random;
+import java.util.Set;
+import java.util.UUID;
 import java.util.logging.Logger;
 
 /**
- * RoutineManager — The engine that runs all scripted NPC routines.
+ * RoutineManager — the engine that runs the councillors' scripted routines.
  *
- * Architecture overview:
- * ┌─────────────────────────────────────────────────┐
- * │  RoutineManager                                 │
- * │  ┌─────────────┐  ┌──────────────────────────┐ │
- * │  │ Routine     │  │ NpcRoutineState (per NPC) │ │
- * │  │ [steps...]  │  │  currentRoutine           │ │
- * │  │             │  │  stepIndex                │ │
- * │  └─────────────┘  │  waitTicks                │ │
- * │                   │  locked                   │ │
- * │                   └──────────────────────────-┘ │
- * │                                                 │
- * │  Each tick: decrement waits, fire next step     │
- * │  NPCScheduleManager paused while locked         │
- * └─────────────────────────────────────────────────┘
+ * <p><b>Execution.</b> A routine is a list of {@link RoutineStep}s performed by a group of
+ * councillors. One of them is the <em>driver</em> whose {@link NpcRoutineState} walks through
+ * the step list; the others are locked as followers. All work happens on the main server
+ * thread, once per tick.</p>
  *
- * Thread model: all execution happens on the main server thread via BukkitTask.
+ * <p><b>Movement.</b> MOVE_TO steps hand councillors to the shared {@link NpcMover}, which
+ * walks them along a real path. Consecutive MOVE_TO steps start everyone walking together and
+ * the script holds at the next other step until they have arrived.</p>
  *
- * Integration with NPCScheduleManager:
- *   When a routine locks an NPC, RoutineManager calls
- *   plugin.getNpcScheduleManager().pauseNpc(name) to suppress schedule movement.
- *   On routine completion or interrupt, resumeNpc(name) is called.
+ * <p><b>Autonomy.</b> A built-in director starts routines by itself while players are in the
+ * dimension: after a random pause it draws one of the eligible routines (weight above zero,
+ * off cooldown, start conditions met, every councillor loaded and free) in proportion to
+ * their weights. Routines that overrun are stopped by a watchdog, and the chunks the
+ * councillors perform in are kept loaded while anyone is there to watch.</p>
  *
- * Priority system:
- *   0  — Normal background schedule
- *   5  — Council routine (overrides normal schedule)
- *   10 — Debate / triggered event
- *   20 — Emergency override
+ * <p><b>Priorities.</b> 0 normal, 5 council routine, 10 debate, 20 emergency. A routine can
+ * pre-empt a running routine of lower priority.</p>
  *
- * A higher-priority routine can preempt a lower-priority running routine.
- *
- * Version 1.0.0 — Initial implementation
+ * <p>While a councillor is in a routine the daily schedule ({@code NPCScheduleManager}) leaves
+ * them alone; they are handed back when the routine ends.</p>
  */
 public class RoutineManager {
+
+    /** Why a routine did or did not start. */
+    public enum StartResult {
+        /** The routine is now running. */
+        STARTED("started"),
+        /** No routine has that name. */
+        UNKNOWN_ROUTINE("there is no routine with that name"),
+        /** The routine ran too recently. */
+        ON_COOLDOWN("it is on cooldown"),
+        /** One of the routine's start conditions does not hold. */
+        CONDITION_FAILED("one of its start conditions is not met"),
+        /** None (or, for the director, not all) of its councillors are loaded. */
+        NPCS_MISSING("its councillors are not loaded"),
+        /** A councillor is in a routine of the same or higher priority, or in a debate. */
+        NPCS_BUSY("its councillors are busy");
+
+        private final String reason;
+
+        StartResult(String reason) {
+            this.reason = reason;
+        }
+
+        /**
+         * Returns a short explanation suitable for a chat message.
+         *
+         * @return the reason in plain words
+         */
+        public String reason() {
+            return reason;
+        }
+    }
 
     private final GreenPartyPlugin plugin;
     private final Logger log;
 
-    /** Registry for named locations — replaces (and extends) the static NAMED_LOCATIONS map. */
-    private LocationRegistry locationRegistry;
+    /** Registry for named locations. */
+    private final LocationRegistry locationRegistry;
+
+    /** Walks councillors along paths; shared with the daily schedule. */
+    private final NpcMover mover;
 
     // ─── Registered Routines ──────────────────────────────────────────────────
 
@@ -70,11 +107,25 @@ public class RoutineManager {
      */
     private final Map<String, NpcRoutineState> npcStates = new HashMap<>();
 
+    /** Councillors each running routine is waiting for before its next non-movement step. */
+    private final Map<Routine, Set<UUID>> awaitedWalkers = new HashMap<>();
+
     /**
-     * Movement targets for NPCs executing MOVE_TO steps.
-     * Keyed by entity UUID. RoutineManager's tick loop handles movement.
+     * Block columns already promised to a councillor in each routine's current round of
+     * MOVE_TO steps, so several councillors sent to one named location stand side by side
+     * instead of inside each other.
      */
-    private final Map<UUID, Location> npcMoveTargets = new HashMap<>();
+    private final Map<Routine, Set<Long>> claimedSpots = new HashMap<>();
+
+    /** Where to look for a free spot next to an occupied one, nearest first. */
+    private static final int[][] SPOT_OFFSETS = {
+        {1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1},
+        {2, 0}, {-2, 0}, {0, 2}, {0, -2}, {2, 1}, {-2, 1}, {2, -1}, {-2, -1},
+        {1, 2}, {-1, 2}, {1, -2}, {-1, -2}
+    };
+
+    /** Server tick at which each running routine started, for the overrun watchdog. */
+    private final Map<Routine, Long> startedTick = new HashMap<>();
 
     // ─── Cooldown Tracking ────────────────────────────────────────────────────
 
@@ -83,52 +134,17 @@ public class RoutineManager {
 
     // ─── Pending Queue ────────────────────────────────────────────────────────
 
-    /**
-     * Routines queued to start after a delay.
-     * Entries: [routineName, startAtTick, priority]
-     */
-    private final List<long[]> pendingQueue = new ArrayList<>();
-    // Parallel list of names for pending queue (long[] can't hold String)
-    private final List<String> pendingNames = new ArrayList<>();
-
-    // ─── Zone Location Map ────────────────────────────────────────────────────
-
-    /**
-     * Named locations for routine steps, resolved relative to world spawn.
-     * Populated from config + mirrors NPCScheduleManager zone offsets.
-     */
-    private static final Map<String, int[]> NAMED_LOCATIONS = new LinkedHashMap<>();
-    static {
-        NAMED_LOCATIONS.put("council_chamber",    new int[]{  5,  3 });
-        NAMED_LOCATIONS.put("compost_processing", new int[]{ 30,  8 });
-        NAMED_LOCATIONS.put("tree_farm",          new int[]{-20, 25 });
-        NAMED_LOCATIONS.put("recycling_centre",   new int[]{ 15,-30 });
-        NAMED_LOCATIONS.put("spawn",              new int[]{  0,  0 });
-        // Chamber sub-locations (relative to spawn)
-        NAMED_LOCATIONS.put("chamber_presider",   new int[]{  3,  3 });
-        NAMED_LOCATIONS.put("chamber_seat_1",     new int[]{  5,  5 });
-        NAMED_LOCATIONS.put("chamber_seat_2",     new int[]{  7,  5 });
-        NAMED_LOCATIONS.put("chamber_seat_3",     new int[]{  5,  7 });
-        NAMED_LOCATIONS.put("chamber_seat_4",     new int[]{  7,  7 });
-        NAMED_LOCATIONS.put("chamber_seat_5",     new int[]{  9,  5 });
-        NAMED_LOCATIONS.put("chamber_seat_6",     new int[]{  9,  7 });
-        // Tree Farm sub-locations
-        NAMED_LOCATIONS.put("tree_farm_oak",      new int[]{-20, 25 });
-        NAMED_LOCATIONS.put("tree_farm_birch",    new int[]{-22, 28 });
-        NAMED_LOCATIONS.put("tree_farm_centre",   new int[]{-19, 26 });
-        // Debate positions
-        NAMED_LOCATIONS.put("debate_podium_a",    new int[]{  4,  2 });
-        NAMED_LOCATIONS.put("debate_podium_b",    new int[]{  8,  2 });
-        NAMED_LOCATIONS.put("debate_audience_1",  new int[]{  5, -2 });
-        NAMED_LOCATIONS.put("debate_audience_2",  new int[]{  6, -2 });
-        NAMED_LOCATIONS.put("debate_audience_3",  new int[]{  7, -2 });
+    /** A routine queued to start after a delay (see {@link #scheduleRoutine}). */
+    private record Pending(String name, long startAt, int priority) {
     }
 
-    /** Blocks an NPC walks per tick while executing a MOVE_TO step. */
-    static final double WALK_SPEED = 0.22;
+    private final List<Pending> pendingQueue = new ArrayList<>();
 
-    /** Horizontal distance at which a walking NPC is snapped onto its target. */
-    static final double ARRIVAL_DISTANCE = 0.3;
+    /** How long a queued routine keeps retrying while its councillors are still busy. */
+    private static final long PENDING_RETRY_TICKS = 200L;
+
+    /** Blocks an NPC walks per tick while executing a MOVE_TO step (default). */
+    static final double WALK_SPEED = 0.22;
 
     /**
      * NPC names that appeared in earlier bundled routines.yml files but never existed as
@@ -139,36 +155,69 @@ public class RoutineManager {
         "policy director sorrel", "Policy Officer Sedge"
     );
 
+    // ─── Director (autonomous scheduling) ─────────────────────────────────────
+
+    /** How often the director, the watchdog and the chunk keeper run. */
+    private static final long DIRECTOR_INTERVAL_TICKS = 20L;
+
+    /** How long the director waits before trying again when nothing was eligible. */
+    private static final long DIRECTOR_RETRY_TICKS = 200L;
+
+    /** Upper bound on chunks kept loaded for the councillors. */
+    private static final int MAX_KEPT_CHUNKS = 400;
+
+    private final Random random = new Random();
+    private boolean autoEnabled;
+    private long autoFirstDelayTicks;
+    private long autoMinGapTicks;
+    private long autoMaxGapTicks;
+    private long nextAutoTick;
+    private boolean directorSawActivity;
+    private String lastAutoRoutine;
+    private double walkSpeed = WALK_SPEED;
+
+    private boolean keepChunksLoaded;
+    private final Set<Long> keptChunks = new HashSet<>();
+    private int keptForRegistrySize = -1;
+
     // ─── Scheduler ────────────────────────────────────────────────────────────
 
-    private BukkitTask tickTask;
+    private final BukkitTask tickTask;
 
     // ─── Constructor ──────────────────────────────────────────────────────────
 
     /**
-     * @param plugin            The plugin instance.
-     * @param locationRegistry  The shared LocationRegistry (may be null for backwards
-     *                          compatibility, in which case only the static map is used).
+     * Creates the manager, loads {@code routines.yml} and starts the tick loop.
+     *
+     * @param plugin           the plugin instance
+     * @param locationRegistry the shared location registry
+     * @param mover            the shared councillor mover
      */
-    public RoutineManager(GreenPartyPlugin plugin, LocationRegistry locationRegistry) {
+    public RoutineManager(GreenPartyPlugin plugin, LocationRegistry locationRegistry, NpcMover mover) {
         this.plugin = plugin;
         this.log = plugin.getLogger();
         this.locationRegistry = locationRegistry;
-        if (locationRegistry != null) {
-            locationRegistry.setLogger(log);
-        }
+        this.mover = mover;
+        locationRegistry.setLogger(log);
 
-        // Load routines from config
-        RoutineLoader loader = new RoutineLoader(plugin, this, locationRegistry);
-        loader.loadAll();
+        loadSettings();
+        new RoutineLoader(plugin, this, locationRegistry).loadAll();
+
+        nextAutoTick = plugin.getServer().getCurrentTick() + autoFirstDelayTicks;
 
         // Main tick loop: 1 tick = 50ms
         tickTask = Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 1L, 1L);
     }
 
-    /** Legacy no-registry constructor — kept for compile safety if called elsewhere. */
-    public RoutineManager(GreenPartyPlugin plugin) {
-        this(plugin, null);
+    private void loadSettings() {
+        var config = plugin.getConfig();
+        autoEnabled = config.getBoolean("routines.auto-schedule.enabled", true);
+        autoFirstDelayTicks = Math.max(0, config.getLong("routines.auto-schedule.first-delay-ticks", 600L));
+        autoMinGapTicks = Math.max(0, config.getLong("routines.auto-schedule.min-gap-ticks", 1200L));
+        autoMaxGapTicks = Math.max(autoMinGapTicks, config.getLong("routines.auto-schedule.max-gap-ticks", 3600L));
+        keepChunksLoaded = config.getBoolean("routines.keep-chunks-loaded", true);
+        double speed = config.getDouble("routines.walk-speed", WALK_SPEED);
+        walkSpeed = (speed > 0 && speed <= 1.0) ? speed : WALK_SPEED;
     }
 
     // ─── Main Tick Loop ───────────────────────────────────────────────────────
@@ -179,10 +228,15 @@ public class RoutineManager {
         // 1. Start any pending routines whose delay has elapsed
         processPendingQueue(currentTick);
 
-        // 2. Advance movement for all NPCs with move targets
-        tickMovement();
+        // 2. Advance every walking councillor (routines and the daily schedule alike)
+        mover.tick();
 
-        // 3. Advance each running routine. Only the driver NPC's state executes steps;
+        // 3. Once a second: watchdog, chunk keeping and the autonomous director
+        if (currentTick % DIRECTOR_INTERVAL_TICKS == 0) {
+            directorTick(currentTick);
+        }
+
+        // 4. Advance each running routine. Only the driver NPC's state executes steps;
         //    followers are locked but passive (otherwise every line fires once per NPC).
         World world = plugin.getDimensionManager().getVerdantWorld();
         if (world == null) return;
@@ -214,11 +268,19 @@ public class RoutineManager {
             List<RoutineStep> steps = routine.getSteps();
 
             if (state.getStepIndex() >= steps.size()) {
+                // Let the last walkers arrive before the routine counts as finished.
+                if (stillWalking(routine)) continue;
                 completeRoutine(routine);
                 continue;
             }
 
             RoutineStep step = steps.get(state.getStepIndex());
+
+            // Movement barrier: MOVE_TO steps run back to back so everyone sets off together,
+            // and the script holds here until they have all arrived.
+            if (!(step instanceof MoveToStep) && stillWalking(routine)) {
+                continue;
+            }
 
             // Execute the step. A failing step is skipped rather than re-thrown every tick.
             int pauseTicks;
@@ -261,65 +323,179 @@ public class RoutineManager {
         }
     }
 
+    /** Returns whether a routine is still waiting for councillors it sent walking. */
+    private boolean stillWalking(Routine routine) {
+        Set<UUID> walkers = awaitedWalkers.get(routine);
+        if (walkers == null) return false;
+        walkers.removeIf(id -> !mover.isMoving(id));
+        if (walkers.isEmpty()) {
+            awaitedWalkers.remove(routine);
+            claimedSpots.remove(routine); // everyone has arrived: the next round starts afresh
+            return false;
+        }
+        return true;
+    }
+
+    // ─── Director ─────────────────────────────────────────────────────────────
+
+    /**
+     * Runs once a second: stops overrunning routines, keeps the performance area loaded and,
+     * when the councillors are free, starts the next routine on its own.
+     */
+    private void directorTick(long currentTick) {
+        World world = plugin.getDimensionManager().getVerdantWorld();
+        boolean audience = world != null && !world.getPlayers().isEmpty();
+
+        updateKeptChunks(world, audience);
+
+        // Watchdog: a routine that has run far beyond its expected duration is stuck.
+        for (Routine routine : getRunningRoutines()) {
+            Long started = startedTick.get(routine);
+            if (started != null && RoutineScheduler.hasOverrun(started, currentTick, routine.getDurationTicks())) {
+                log.warning("[RoutineManager] Routine '" + routine.getName() + "' has run for "
+                    + (currentTick - started) / 20 + "s (expected ~" + routine.getDurationTicks() / 20
+                    + "s) — stopping it.");
+                releaseRoutine(routine);
+            }
+        }
+
+        if (!autoEnabled) return;
+
+        if (!audience) {
+            // Nobody to perform for. When someone arrives, give them a moment first.
+            nextAutoTick = Math.max(nextAutoTick, currentTick + DIRECTOR_RETRY_TICKS);
+            return;
+        }
+
+        if (!getRunningRoutines().isEmpty() || !pendingQueue.isEmpty()) {
+            directorSawActivity = true;
+            return;
+        }
+        if (directorSawActivity) {
+            // A performance (triggered by anyone) just ended: take a break before the next.
+            directorSawActivity = false;
+            nextAutoTick = currentTick + RoutineScheduler.nextGap(autoMinGapTicks, autoMaxGapTicks, random);
+            return;
+        }
+        if (currentTick < nextAutoTick) return;
+
+        List<RoutineScheduler.Candidate> candidates = new ArrayList<>();
+        for (Routine routine : routineRegistry.values()) {
+            if (checkStart(routine, routine.getPriority(), false, true) == StartResult.STARTED) {
+                candidates.add(new RoutineScheduler.Candidate(routine.getName(), routine.getWeight()));
+            }
+        }
+        String choice = RoutineScheduler.pick(candidates, lastAutoRoutine, random);
+        if (choice == null) {
+            nextAutoTick = currentTick + DIRECTOR_RETRY_TICKS;
+            return;
+        }
+
+        if (startRoutine(choice, -1, false) == StartResult.STARTED) {
+            lastAutoRoutine = choice;
+            log.info("[RoutineManager] Director started routine '" + choice + "'.");
+        } else {
+            nextAutoTick = currentTick + DIRECTOR_RETRY_TICKS;
+        }
+    }
+
+    /**
+     * Keeps the chunks that contain routine locations loaded while players are in the
+     * dimension, so councillors can walk to a building nobody is standing next to. All
+     * tickets are dropped again when the dimension empties.
+     */
+    private void updateKeptChunks(World world, boolean audience) {
+        if (world == null) return;
+        boolean wanted = keepChunksLoaded && audience && locationRegistry.size() > 0;
+        if (!wanted) {
+            releaseKeptChunks(world);
+            return;
+        }
+        if (keptForRegistrySize == locationRegistry.size()) return; // already up to date
+
+        int minX = Integer.MAX_VALUE;
+        int maxX = Integer.MIN_VALUE;
+        int minZ = Integer.MAX_VALUE;
+        int maxZ = Integer.MIN_VALUE;
+        for (Location loc : locationRegistry.snapshot().values()) {
+            if (loc.getWorld() != world) continue;
+            minX = Math.min(minX, (loc.getBlockX() >> 4) - 1);
+            maxX = Math.max(maxX, (loc.getBlockX() >> 4) + 1);
+            minZ = Math.min(minZ, (loc.getBlockZ() >> 4) - 1);
+            maxZ = Math.max(maxZ, (loc.getBlockZ() >> 4) + 1);
+        }
+        releaseKeptChunks(world);
+        keptForRegistrySize = locationRegistry.size();
+        if (minX > maxX) return;
+
+        long count = (long) (maxX - minX + 1) * (maxZ - minZ + 1);
+        if (count > MAX_KEPT_CHUNKS) {
+            log.warning("[RoutineManager] Routine locations span " + count + " chunks — too many to keep loaded."
+                + " Councillors will only walk through chunks that players have loaded.");
+            return;
+        }
+        for (int cx = minX; cx <= maxX; cx++) {
+            for (int cz = minZ; cz <= maxZ; cz++) {
+                if (world.addPluginChunkTicket(cx, cz, plugin)) {
+                    keptChunks.add(((long) cx << 32) | (cz & 0xFFFFFFFFL));
+                }
+            }
+        }
+    }
+
+    private void releaseKeptChunks(World world) {
+        for (long key : keptChunks) {
+            world.removePluginChunkTicket((int) (key >> 32), (int) key, plugin);
+        }
+        keptChunks.clear();
+        keptForRegistrySize = -1;
+    }
+
     // ─── Routine Lifecycle ────────────────────────────────────────────────────
 
     /**
-     * Start a routine immediately.
+     * Starts a routine immediately, respecting its cooldown and start conditions.
      *
-     * <p>Required NPCs that are not currently loaded are skipped with a warning; the routine
-     * starts as long as at least one of them is present. The first present NPC becomes the
-     * <em>driver</em> whose state executes the step list, all others are locked as followers.
-     * If any present NPC is mid-routine at the same or higher priority, the start is blocked.</p>
-     *
-     * @param routineName The routine identifier from the registry
-     * @param priority    Override priority (use -1 to use the routine's default)
-     * @return true if the routine started successfully
+     * @param routineName the routine identifier from the registry
+     * @param priority    override priority (use -1 to use the routine's default)
+     * @return {@code true} if the routine started
      */
     public boolean startRoutine(String routineName, int priority) {
+        return startRoutine(routineName, priority, false) == StartResult.STARTED;
+    }
+
+    /**
+     * Starts a routine immediately.
+     *
+     * <p>Required NPCs that are not currently loaded are skipped; the routine starts as long
+     * as at least one of them is present. The first present NPC becomes the <em>driver</em>
+     * whose state executes the step list, all others are locked as followers. If any present
+     * NPC is mid-routine at the same or higher priority, the start is blocked.</p>
+     *
+     * @param routineName the routine identifier from the registry
+     * @param priority    override priority (use -1 to use the routine's default)
+     * @param force       skip the cooldown and the start conditions (an admin insisting)
+     * @return what happened
+     */
+    public StartResult startRoutine(String routineName, int priority, boolean force) {
         Routine routine = routineRegistry.get(routineName);
         if (routine == null) {
             log.warning("[RoutineManager] Unknown routine: " + routineName);
-            return false;
-        }
-
-        // Check cooldown (a routine that has not run since startup is never on cooldown)
-        long currentTick = plugin.getServer().getCurrentTick();
-        if (MovementMath.isOnCooldown(lastRunTick.get(routineName), currentTick, routine.getCooldownTicks())) {
-            log.info("[RoutineManager] Routine '" + routineName + "' is on cooldown.");
-            return false;
+            return StartResult.UNKNOWN_ROUTINE;
         }
 
         int effectivePriority = (priority >= 0) ? priority : routine.getPriority();
-
-        // Resolve which required NPCs actually exist right now (keyed by their real name)
-        List<String> present = new ArrayList<>();
-        for (String npcName : routine.getRequiredNpcs()) {
-            Entity npc = findNpc(npcName);
-            if (npc == null) {
-                log.warning("[RoutineManager] Required NPC '" + npcName + "' for routine '" + routineName
-                    + "' was not found — continuing without them.");
-                continue;
-            }
-            String key = getNpcDisplayName(npc);
-            if (!present.contains(key)) present.add(key);
-        }
-        if (present.isEmpty()) {
-            log.info("[RoutineManager] None of the NPCs required by '" + routineName + "' are loaded — not starting.");
-            return false;
+        StartResult check = checkStart(routine, effectivePriority, force, false);
+        if (check != StartResult.STARTED) {
+            log.fine("[RoutineManager] Routine '" + routineName + "' not started: " + check.reason());
+            return check;
         }
 
-        // Check all participating NPCs are available
-        for (String npcName : present) {
-            NpcRoutineState state = npcStates.computeIfAbsent(npcName, k -> new NpcRoutineState());
-            if (!state.isIdle() && state.getPriority() >= effectivePriority) {
-                log.info("[RoutineManager] NPC '" + npcName + "' is locked by higher/equal priority routine — blocking start of '" + routineName + "'");
-                return false;
-            }
-        }
+        List<String> present = presentNpcs(routine);
 
         // All clear — interrupt any lower-priority routines (as a whole) and start
         for (String npcName : present) {
-            NpcRoutineState state = npcStates.get(npcName);
+            NpcRoutineState state = npcStates.computeIfAbsent(npcName, k -> new NpcRoutineState());
             if (!state.isIdle()) {
                 log.info("[RoutineManager] Interrupting routine '" + state.getCurrentRoutine().getName()
                     + "' (preempted by '" + routineName + "')");
@@ -337,13 +513,82 @@ public class RoutineManager {
                 state.followRoutine(routine, effectivePriority);
             }
 
-            // Tell NPCScheduleManager to stop moving this NPC
+            // Tell NPCScheduleManager to stop moving this NPC, and stop any walk in progress
             plugin.getNpcScheduleManager().pauseNpc(npcName);
+            Entity npc = findNpc(npcName);
+            if (npc != null) mover.cancel(npc.getUniqueId());
         }
+        startedTick.put(routine, (long) plugin.getServer().getCurrentTick());
 
         log.info("[RoutineManager] Started routine: " + routineName
             + " (NPCs: " + present + ")");
-        return true;
+        return StartResult.STARTED;
+    }
+
+    /**
+     * Decides whether a routine could start right now, without starting it.
+     *
+     * @param routine           the routine
+     * @param effectivePriority the priority it would run at
+     * @param force             ignore the cooldown and the start conditions
+     * @param forDirector       apply the director's stricter rules: the routine must have a
+     *                          weight, every councillor must be loaded and none may be busy
+     * @return {@link StartResult#STARTED} if it can start, otherwise the reason it cannot
+     */
+    private StartResult checkStart(Routine routine, int effectivePriority, boolean force, boolean forDirector) {
+        if (forDirector && routine.getWeight() <= 0) {
+            return StartResult.CONDITION_FAILED;
+        }
+
+        // Cooldown (a routine that has not run since startup is never on cooldown)
+        long currentTick = plugin.getServer().getCurrentTick();
+        if (!force && MovementMath.isOnCooldown(lastRunTick.get(routine.getName()), currentTick,
+                routine.getCooldownTicks())) {
+            return StartResult.ON_COOLDOWN;
+        }
+
+        World world = plugin.getDimensionManager().getVerdantWorld();
+        if (world == null) {
+            return StartResult.NPCS_MISSING;
+        }
+        if (!force) {
+            for (String condition : routine.getConditions()) {
+                if (!checkCondition(condition, world)) return StartResult.CONDITION_FAILED;
+            }
+            // An automatic show never competes with a live player-voted debate.
+            if (forDirector && !checkCondition("debate_not_active", world)) return StartResult.CONDITION_FAILED;
+        }
+
+        // Resolve which required NPCs actually exist right now (keyed by their real name)
+        List<String> present = presentNpcs(routine);
+        if (present.isEmpty() || (forDirector && present.size() < new HashSet<>(routine.getRequiredNpcs()).size())) {
+            return StartResult.NPCS_MISSING;
+        }
+
+        for (String npcName : present) {
+            NpcRoutineState state = npcStates.get(npcName);
+            boolean inRoutine = state != null && !state.isIdle();
+            if (inRoutine && (forDirector || state.getPriority() >= effectivePriority)) {
+                return StartResult.NPCS_BUSY;
+            }
+            // Paused without being in a routine means another system (a debate) is using them.
+            if (forDirector && !inRoutine && plugin.getNpcScheduleManager().isNpcPaused(npcName)) {
+                return StartResult.NPCS_BUSY;
+            }
+        }
+        return StartResult.STARTED;
+    }
+
+    /** The routine's councillors that are loaded right now, by display name, without duplicates. */
+    private List<String> presentNpcs(Routine routine) {
+        List<String> present = new ArrayList<>();
+        for (String npcName : routine.getRequiredNpcs()) {
+            Entity npc = findNpc(npcName);
+            if (npc == null) continue;
+            String key = getNpcDisplayName(npc);
+            if (!present.contains(key)) present.add(key);
+        }
+        return present;
     }
 
     /**
@@ -361,6 +606,18 @@ public class RoutineManager {
         releaseRoutine(state.getCurrentRoutine());
     }
 
+    /**
+     * Stops every running routine and forgets queued ones.
+     *
+     * @return how many routines were stopped
+     */
+    public int stopAll() {
+        List<Routine> running = getRunningRoutines();
+        running.forEach(this::releaseRoutine);
+        pendingQueue.clear();
+        return running.size();
+    }
+
     private void completeRoutine(Routine routine) {
         log.info("[RoutineManager] Routine '" + routine.getName() + "' completed.");
         lastRunTick.put(routine.getName(), (long) plugin.getServer().getCurrentTick());
@@ -368,11 +625,14 @@ public class RoutineManager {
     }
 
     /**
-     * Ends a routine for every NPC taking part in it: clears their state, cancels pending
-     * walk targets, makes seated NPCs stand up again and hands them back to the schedule.
+     * Ends a routine for every NPC taking part in it: clears their state, cancels their
+     * walks, makes seated NPCs stand up again and hands them back to the schedule.
      */
     private void releaseRoutine(Routine routine) {
         if (routine == null) return;
+        awaitedWalkers.remove(routine);
+        claimedSpots.remove(routine);
+        startedTick.remove(routine);
         for (Map.Entry<String, NpcRoutineState> entry : npcStates.entrySet()) {
             NpcRoutineState state = entry.getValue();
             if (state.getCurrentRoutine() != routine) continue;
@@ -382,7 +642,7 @@ public class RoutineManager {
 
             Entity npc = findNpc(npcName);
             if (npc != null) {
-                npcMoveTargets.remove(npc.getUniqueId());
+                mover.cancel(npc.getUniqueId());
                 if (npc instanceof LivingEntity living) {
                     living.setSneaking(false);
                 }
@@ -391,67 +651,134 @@ public class RoutineManager {
         }
     }
 
-    /** Queue a routine to start after a delay. Called by ChainRoutineStep. */
+    /**
+     * Queues a routine to start after a delay. Called by ChainRoutineStep. If the routine's
+     * councillors are still busy when the delay ends (typically with the routine that queued
+     * it, which is on its last step), the start is retried for a few seconds.
+     *
+     * @param routineName the routine to start
+     * @param delayTicks  how long to wait
+     * @param priority    the priority to run at
+     */
     public void scheduleRoutine(String routineName, int delayTicks, int priority) {
-        long startAt = plugin.getServer().getCurrentTick() + delayTicks;
-        pendingNames.add(routineName);
-        pendingQueue.add(new long[]{startAt, priority});
+        long startAt = plugin.getServer().getCurrentTick() + Math.max(0, delayTicks);
+        pendingQueue.add(new Pending(routineName, startAt, priority));
     }
 
     private void processPendingQueue(long currentTick) {
         for (int i = pendingQueue.size() - 1; i >= 0; i--) {
-            long[] entry = pendingQueue.get(i);
-            if (currentTick >= entry[0]) {
-                String name = pendingNames.get(i);
-                int prio = (int) entry[1];
-                startRoutine(name, prio);
+            Pending pending = pendingQueue.get(i);
+            if (currentTick < pending.startAt()) continue;
+
+            StartResult result = startRoutine(pending.name(), pending.priority(), false);
+            boolean retry = result == StartResult.NPCS_BUSY
+                && currentTick - pending.startAt() < PENDING_RETRY_TICKS;
+            if (!retry) {
+                if (result != StartResult.STARTED) {
+                    log.info("[RoutineManager] Queued routine '" + pending.name() + "' was dropped: "
+                        + result.reason() + ".");
+                }
                 pendingQueue.remove(i);
-                pendingNames.remove(i);
             }
         }
     }
 
-    // ─── Movement Tick ────────────────────────────────────────────────────────
+    // ─── Movement ─────────────────────────────────────────────────────────────
 
-    private void tickMovement() {
-        Iterator<Map.Entry<UUID, Location>> it = npcMoveTargets.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<UUID, Location> entry = it.next();
-            Entity npc = Bukkit.getEntity(entry.getKey());
-            Location target = entry.getValue();
-
-            if (npc == null) { it.remove(); continue; }
-
-            Location current = npc.getLocation();
-            World world = current.getWorld();
-            if (world == null || world != target.getWorld()) { it.remove(); continue; }
-
-            // Arrival is judged horizontally: the walk follows the terrain surface, so a target
-            // under a roof (or on a raised floor) could never be reached with a 3D check and the
-            // NPC used to jitter above it forever.
-            double remaining = MovementMath.horizontalDistance(
-                current.getX(), current.getZ(), target.getX(), target.getZ());
-            if (remaining <= ARRIVAL_DISTANCE) {
-                Location arrival = target.clone();
-                arrival.setYaw(current.getYaw());
-                arrival.setPitch(0);
-                npc.teleport(arrival);
-                it.remove(); // Arrived
-                continue;
-            }
-
-            double[] next = MovementMath.stepTowards(
-                current.getX(), current.getZ(), target.getX(), target.getZ(), WALK_SPEED);
-            float yaw = MovementMath.yawTowards(current.getX(), current.getZ(), target.getX(), target.getZ());
-
-            int blockX = (int) Math.floor(next[0]);
-            int blockZ = (int) Math.floor(next[1]);
-            // Never force-load (or generate) chunks just to walk an NPC through them.
-            if (!world.isChunkLoaded(blockX >> 4, blockZ >> 4)) { it.remove(); continue; }
-
-            int blockY = world.getHighestBlockYAt(blockX, blockZ);
-            npc.teleport(new Location(world, next[0], blockY + 1, next[1], yaw, 0));
+    /**
+     * Sets a councillor walking to a location along a path. If another councillor of the
+     * same routine has already been sent to that spot, a free spot right next to it is used.
+     *
+     * @param npc     the councillor
+     * @param target  the destination
+     * @param routine the routine the walk belongs to, or {@code null}
+     * @param wait    whether the routine should hold its script until the councillor arrives
+     */
+    public void walkNpc(Entity npc, Location target, Routine routine, boolean wait) {
+        if (npc == null || target == null) return;
+        Location destination = routine == null ? target : claimSpot(routine, target);
+        mover.walkTo(npc, destination, walkSpeed);
+        if (routine != null && wait && mover.isMoving(npc.getUniqueId())) {
+            awaitedWalkers.computeIfAbsent(routine, k -> new HashSet<>()).add(npc.getUniqueId());
         }
+    }
+
+    /** Reserves the target's block column for one councillor, or the nearest free one beside it. */
+    private Location claimSpot(Routine routine, Location target) {
+        Set<Long> claimed = claimedSpots.computeIfAbsent(routine, k -> new HashSet<>());
+        if (claimed.add(columnKey(target.getBlockX(), target.getBlockZ()))) {
+            return target;
+        }
+        World world = target.getWorld();
+        if (world == null || !world.isChunkLoaded(target.getBlockX() >> 4, target.getBlockZ() >> 4)) {
+            return target;
+        }
+        WorldWalkGrid grid = new WorldWalkGrid(world);
+        int y = (int) Math.floor(target.getY() + 0.01);
+        for (int[] offset : SPOT_OFFSETS) {
+            int x = target.getBlockX() + offset[0];
+            int z = target.getBlockZ() + offset[1];
+            if (claimed.contains(columnKey(x, z))) continue;
+            PathNode cell = grid.nearestStandable(x, y, z, 0, 1);
+            if (cell != null) {
+                claimed.add(columnKey(x, z));
+                return new Location(world, x + 0.5, grid.feetY(x, cell.y(), z), z + 0.5);
+            }
+        }
+        return target; // nowhere free nearby: share the spot
+    }
+
+    private static long columnKey(int x, int z) {
+        return ((long) x << 32) | (z & 0xFFFFFFFFL);
+    }
+
+    /**
+     * Puts a councillor at a location instantly, on the nearest spot they can stand on.
+     *
+     * @param npc    the councillor
+     * @param target the destination
+     */
+    public void placeNpc(Entity npc, Location target) {
+        if (npc == null || target == null || target.getWorld() == null) return;
+        mover.cancel(npc.getUniqueId());
+        Location destination = snapToStandable(target);
+        destination.setYaw(npc.getLocation().getYaw());
+        npc.teleport(destination);
+    }
+
+    /**
+     * Moves a location onto the nearest cell a councillor can stand in, if its chunk is
+     * loaded and there is one within a couple of blocks; otherwise returns it unchanged.
+     *
+     * @param location the wanted location
+     * @return a copy on standable ground where possible
+     */
+    public static Location snapToStandable(Location location) {
+        World world = location.getWorld();
+        if (world == null || !world.isChunkLoaded(location.getBlockX() >> 4, location.getBlockZ() >> 4)) {
+            return location.clone();
+        }
+        WorldWalkGrid grid = new WorldWalkGrid(world);
+        PathNode cell = grid.nearestStandable(location.getBlockX(),
+            (int) Math.floor(location.getY() + 0.01), location.getBlockZ(), 2, 3);
+        if (cell == null) {
+            return location.clone();
+        }
+        boolean sameColumn = cell.x() == location.getBlockX() && cell.z() == location.getBlockZ();
+        return new Location(world,
+            sameColumn ? location.getX() : cell.x() + 0.5,
+            grid.feetY(cell.x(), cell.y(), cell.z()),
+            sameColumn ? location.getZ() : cell.z() + 0.5,
+            location.getYaw(), location.getPitch());
+    }
+
+    /**
+     * Returns the shared councillor mover.
+     *
+     * @return the mover
+     */
+    public NpcMover getMover() {
+        return mover;
     }
 
     // ─── NPC Lookup Helpers ───────────────────────────────────────────────────
@@ -518,11 +845,6 @@ public class RoutineManager {
         return "everyone";
     }
 
-    /** Tell RoutineManager that this NPC should move to the given location. */
-    public void setNpcMoveTarget(Entity npc, Location target) {
-        npcMoveTargets.put(npc.getUniqueId(), target);
-    }
-
     /** Arm swing animation helper. */
     public void swingArm(Entity entity) {
         if (entity instanceof LivingEntity le) {
@@ -533,40 +855,36 @@ public class RoutineManager {
     // ─── Location Resolution ──────────────────────────────────────────────────
 
     /**
-     * Resolve a location key to a world Location.
+     * Resolves a location key to a world location.
      *
-     * Resolution order:
-     *   1. LocationRegistry (structure-accurate named locations)
-     *   2. Static NAMED_LOCATIONS fallback (spawn-relative offsets)
-     *   3. Coordinate string "x,y,z"
+     * <p>Resolution order: the {@link LocationRegistry} (the real spots inside the built
+     * structures), then the spawn-relative stand-ins from {@link KnownLocations} (used until
+     * the structures exist), then a literal {@code "x,y,z"} string.</p>
      *
-     * Logs a warning and returns null if no match is found.
+     * @param key   the location name or coordinate string
+     * @param world the world the caller is in
+     * @return the location, or {@code null} (with a warning) if the key is unknown
      */
     public Location resolveLocation(String key, World world) {
         if (key == null || world == null) return null;
 
-        // 1. Try LocationRegistry first (most accurate — uses real structure coordinates)
-        if (locationRegistry != null) {
-            Location registryLoc = locationRegistry.getLocation(key);
-            if (registryLoc != null) {
-                // Ensure the location's world matches (registry stores world by reference)
-                if (registryLoc.getWorld() != null) {
-                    return registryLoc;
-                }
-            }
+        // 1. LocationRegistry (most accurate — uses real structure coordinates)
+        Location registryLoc = locationRegistry.getLocation(key);
+        if (registryLoc != null && registryLoc.getWorld() != null) {
+            return registryLoc;
         }
 
-        // 2. Try static named location (spawn-relative fallback)
-        int[] offset = NAMED_LOCATIONS.get(key.toLowerCase().replace(" ", "_"));
+        // 2. Spawn-relative stand-in on the surface
+        int[] offset = KnownLocations.fallbackOffset(key);
         if (offset != null) {
             Location spawn = world.getSpawnLocation();
             int x = spawn.getBlockX() + offset[0];
             int z = spawn.getBlockZ() + offset[1];
-            int y = world.getHighestBlockYAt(x, z) + 1;
+            int y = world.isChunkLoaded(x >> 4, z >> 4) ? world.getHighestBlockYAt(x, z) + 1 : spawn.getBlockY();
             return new Location(world, x + 0.5, y, z + 0.5);
         }
 
-        // 3. Try coordinate string "x,y,z"
+        // 3. Coordinate string "x,y,z"
         String[] parts = key.split(",");
         if (parts.length == 3) {
             try {
@@ -574,38 +892,36 @@ public class RoutineManager {
                 double y = Double.parseDouble(parts[1].trim());
                 double z = Double.parseDouble(parts[2].trim());
                 return new Location(world, x, y, z);
-            } catch (NumberFormatException ignored) {}
+            } catch (NumberFormatException ignored) {
+                // fall through to the warning
+            }
         }
 
-        log.warning("[RoutineManager] Unknown location key: '" + key
-            + "' — check LocationRegistry or NAMED_LOCATIONS.");
+        log.warning("[RoutineManager] Unknown location key: '" + key + "' — see /location list.");
         return null;
     }
 
     /**
-     * Register spawn-relative debate podium locations in the LocationRegistry.
-     * Called from GreenPartyPlugin after structures are built and the registry
-     * has been populated with structure locations.
+     * Registers the spawn-area locations (the spawn point itself and the debate podium and
+     * audience positions) in the registry, each on ground a councillor can stand on.
      *
-     * @param registry The shared LocationRegistry to register into.
-     * @param world    The Verdant world (provides spawn location).
+     * @param registry the shared registry
+     * @param world    the Verdant world
      */
-    public void registerDebatePodiums(LocationRegistry registry, World world) {
+    public void registerSpawnLocations(LocationRegistry registry, World world) {
         if (registry == null || world == null) return;
 
         Location spawn = world.getSpawnLocation();
-
-        registry.registerOffset("debate_podium_a",   spawn, -3, 0,  0);
-        registry.registerOffset("debate_podium_b",   spawn,  3, 0,  0);
-        registry.registerOffset("debate_audience_1", spawn,  0, 0,  5);
-        registry.registerOffset("debate_audience_2", spawn, -5, 0,  0);
-        registry.registerOffset("debate_audience_3", spawn,  5, 0,  0);
-        registry.registerOffset("debate_audience_4", spawn,  0, 0, -3);
-
-        // Also register "spawn" itself for convenience
-        registry.register("spawn", spawn.clone());
-
-        log.info("[RoutineManager] Registered debate podium & audience locations.");
+        int registered = 0;
+        for (String name : KnownLocations.names()) {
+            if (!name.equals("spawn") && !name.startsWith("debate_")) continue;
+            int[] offset = KnownLocations.fallbackOffset(name);
+            Location wanted = new Location(world,
+                spawn.getBlockX() + offset[0] + 0.5, spawn.getBlockY(), spawn.getBlockZ() + offset[1] + 0.5);
+            registry.register(name, snapToStandable(wanted));
+            registered++;
+        }
+        log.info("[RoutineManager] Registered " + registered + " spawn-area locations.");
     }
 
     /** Expose the LocationRegistry for commands that want to inspect it. */
@@ -616,18 +932,32 @@ public class RoutineManager {
     // ─── Condition Checker ────────────────────────────────────────────────────
 
     /**
-     * Evaluate a named condition for ConditionalStep.
+     * Evaluates a named condition for a CONDITIONAL step.
+     *
+     * @param condition  the condition name (see {@link RoutineConditions})
+     * @param contextNpc the councillor executing the step
+     * @return whether the condition holds; unknown conditions are {@code false}
      */
     public boolean checkCondition(String condition, Entity contextNpc) {
-        World world = contextNpc.getWorld();
-        return switch (condition.toLowerCase()) {
-            case "players_online"   -> !world.getPlayers().isEmpty();
-            case "players_nearby"   -> isPlayerNearAnyNpc(world, 30);
-            case "eco_score_high"   -> getWorldAverageEcoScore(world) > 50;
-            case "eco_score_low"    -> getWorldAverageEcoScore(world) < 20;
-            case "time_day"         -> world.getTime() < 12000;
-            case "time_night"       -> world.getTime() >= 12000;
-            case "debate_not_active"-> !plugin.getDebateManager().isDebateActive();
+        return checkCondition(condition, contextNpc.getWorld());
+    }
+
+    /**
+     * Evaluates a named condition against a world.
+     *
+     * @param condition the condition name (see {@link RoutineConditions})
+     * @param world     the world to evaluate it in
+     * @return whether the condition holds; unknown conditions are {@code false}
+     */
+    public boolean checkCondition(String condition, World world) {
+        return switch (condition.trim().toLowerCase(Locale.ROOT)) {
+            case "players_online"    -> !world.getPlayers().isEmpty();
+            case "players_nearby"    -> isPlayerNearAnyNpc(world, 30);
+            case "eco_score_high"    -> getWorldAverageEcoScore(world) > 50;
+            case "eco_score_low"     -> getWorldAverageEcoScore(world) < 20;
+            case "time_day"          -> world.getTime() < 12000;
+            case "time_night"        -> world.getTime() >= 12000;
+            case "debate_not_active" -> !plugin.getDebateManager().isDebateActive();
             default -> {
                 log.warning("[RoutineManager] Unknown condition: " + condition);
                 yield false;
@@ -659,7 +989,7 @@ public class RoutineManager {
 
     public void registerRoutine(Routine routine) {
         routineRegistry.put(routine.getName(), routine);
-        log.info("[RoutineManager] Registered routine: " + routine.getName());
+        log.fine("[RoutineManager] Registered routine: " + routine.getName());
     }
 
     public Map<String, Routine> getRoutineRegistry() {
@@ -680,18 +1010,103 @@ public class RoutineManager {
         return npcStates.getOrDefault(stateKey(npcName), new NpcRoutineState());
     }
 
+    // ─── Director Status ──────────────────────────────────────────────────────
+
+    /**
+     * Returns the routines that are being performed right now.
+     *
+     * @return the running routines, without duplicates
+     */
+    public List<Routine> getRunningRoutines() {
+        List<Routine> running = new ArrayList<>();
+        for (NpcRoutineState state : npcStates.values()) {
+            if (state.isDriver() && !running.contains(state.getCurrentRoutine())) {
+                running.add(state.getCurrentRoutine());
+            }
+        }
+        return running;
+    }
+
+    /**
+     * Returns the step a running routine is on.
+     *
+     * @param routine the routine
+     * @return the zero-based step index, or -1 if it is not running
+     */
+    public int getCurrentStep(Routine routine) {
+        for (NpcRoutineState state : npcStates.values()) {
+            if (state.isDriver() && state.getCurrentRoutine() == routine) return state.getStepIndex();
+        }
+        return -1;
+    }
+
+    /**
+     * Returns how long a routine still has to cool down.
+     *
+     * @param routine the routine
+     * @return the remaining cooldown in ticks; zero if it can run again
+     */
+    public long getCooldownRemaining(Routine routine) {
+        Long last = lastRunTick.get(routine.getName());
+        if (last == null) return 0;
+        return Math.max(0, routine.getCooldownTicks() - (plugin.getServer().getCurrentTick() - last));
+    }
+
+    /**
+     * Returns whether the director starts routines on its own.
+     *
+     * @return {@code true} if autonomous scheduling is on
+     */
+    public boolean isAutoEnabled() {
+        return autoEnabled;
+    }
+
+    /**
+     * Switches autonomous scheduling on or off until the next restart or reload.
+     *
+     * @param enabled whether the director should start routines on its own
+     */
+    public void setAutoEnabled(boolean enabled) {
+        this.autoEnabled = enabled;
+        if (enabled) {
+            nextAutoTick = plugin.getServer().getCurrentTick() + DIRECTOR_RETRY_TICKS;
+        }
+    }
+
+    /**
+     * Returns how long until the director next looks for a routine to start.
+     *
+     * @return the wait in ticks; zero if it is ready now
+     */
+    public long getTicksUntilNextAuto() {
+        return Math.max(0, nextAutoTick - plugin.getServer().getCurrentTick());
+    }
+
+    /**
+     * Stops everything, then reads the {@code routines} section of {@code config.yml} and
+     * {@code routines.yml} again.
+     *
+     * @return the number of routines loaded
+     */
+    public int reload() {
+        stopAll();
+        routineRegistry.clear();
+        plugin.reloadConfig();
+        loadSettings();
+        new RoutineLoader(plugin, this, locationRegistry).loadAll();
+        return routineRegistry.size();
+    }
+
     // ─── Cleanup ──────────────────────────────────────────────────────────────
 
     /**
      * Stops the tick loop and ends every running routine. Called on plugin disable.
      */
     public void cancelAll() {
-        if (tickTask != null) tickTask.cancel();
-        pendingQueue.clear();
-        pendingNames.clear();
-        npcMoveTargets.clear();
-        for (NpcRoutineState state : npcStates.values()) {
-            if (!state.isIdle()) releaseRoutine(state.getCurrentRoutine());
-        }
+        tickTask.cancel();
+        stopAll();
+        mover.clear();
+        World world = plugin.getDimensionManager().getVerdantWorld();
+        if (world != null) releaseKeptChunks(world);
     }
 }

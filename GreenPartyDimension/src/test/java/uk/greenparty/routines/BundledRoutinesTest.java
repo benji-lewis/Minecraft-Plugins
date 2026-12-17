@@ -93,6 +93,108 @@ class BundledRoutinesTest {
         assertTrue(unknown.isEmpty(), "routines.yml references NPCs that are never spawned: " + unknown);
     }
 
+    private static List<String> valuesOf(String key) throws IOException {
+        Pattern pattern = Pattern.compile("^\\s*(?:-\\s*)?" + key + "\\s*:\\s*\"?([^\"#]+?)\"?\\s*(?:#.*)?$");
+        List<String> values = new ArrayList<>();
+        for (String line : readRoutines()) {
+            if (line.trim().startsWith("#")) {
+                continue;
+            }
+            Matcher matcher = pattern.matcher(line);
+            if (matcher.matches()) {
+                values.add(matcher.group(1).trim());
+            }
+        }
+        return values;
+    }
+
+    private static Set<String> routineNames() throws IOException {
+        Set<String> names = new TreeSet<>();
+        Pattern header = Pattern.compile("^  ([a-z0-9_]+):\\s*$");
+        for (String line : readRoutines()) {
+            Matcher matcher = header.matcher(line);
+            if (matcher.matches()) {
+                names.add(matcher.group(1));
+            }
+        }
+        return names;
+    }
+
+    @Test
+    void everyMoveTargetIsAKnownLocation() throws IOException {
+        List<String> locations = valuesOf("location");
+        assertTrue(locations.size() > 20, "expected MOVE_TO steps, found " + locations.size());
+        Set<String> unknown = new TreeSet<>();
+        for (String location : locations) {
+            if (!KnownLocations.isKnown(location) && !location.matches("-?[\\d.]+,-?[\\d.]+,-?[\\d.]+")) {
+                unknown.add(location);
+            }
+        }
+        assertTrue(unknown.isEmpty(), "routines.yml walks councillors to unknown locations: " + unknown);
+    }
+
+    @Test
+    void everyLocationFaceTargetIsAKnownLocation() throws IOException {
+        Set<String> unknown = new TreeSet<>();
+        for (String target : valuesOf("face_target")) {
+            if (target.matches("[a-z0-9_]+") && !KnownLocations.isKnown(target)) {
+                unknown.add(target);
+            }
+        }
+        assertTrue(unknown.isEmpty(), "routines.yml faces councillors towards unknown locations: " + unknown);
+    }
+
+    @Test
+    void everyConditionIsUnderstoodAndEveryConditionalSkipsSomething() throws IOException {
+        List<String> conditions = valuesOf("condition");
+        boolean inConditions = false;
+        for (String line : readRoutines()) {
+            if (line.trim().startsWith("conditions:")) {
+                inConditions = true;
+                continue;
+            }
+            if (inConditions) {
+                Matcher item = LIST_ITEM.matcher(line);
+                if (item.matches()) {
+                    conditions.add(item.group(1));
+                    continue;
+                }
+                inConditions = false;
+            }
+        }
+        assertFalse(conditions.isEmpty(), "expected at least one condition in routines.yml");
+        for (String condition : conditions) {
+            assertTrue(RoutineConditions.isKnown(condition), "unknown condition: " + condition);
+        }
+        for (String skip : valuesOf("skip_steps")) {
+            assertTrue(Integer.parseInt(skip) > 0, "a CONDITIONAL with skip_steps " + skip + " does nothing");
+        }
+    }
+
+    @Test
+    void chainedRoutinesExistAndTheDirectorHasSomethingToChooseFrom() throws IOException {
+        Set<String> names = routineNames();
+        for (String chained : valuesOf("routine_name")) {
+            assertTrue(names.contains(chained), "CHAIN_ROUTINE points at a routine that does not exist: " + chained);
+        }
+        long autoScheduled = valuesOf("weight").stream().filter(weight -> Integer.parseInt(weight) > 0).count();
+        assertTrue(autoScheduled >= 4, "expected several auto-scheduled routines, found " + autoScheduled);
+        assertEquals(names.size(), valuesOf("weight").size(), "every routine should state its weight");
+    }
+
+    @Test
+    void scheduleZonesAndStructureSpotsAreKnownLocations() {
+        for (String name : List.of("spawn", "council_chamber", "compost_processing", "tree_farm",
+                "recycling_centre", "council_entrance", "compost_entrance", "tree_farm_entrance",
+                "recycling_entrance", "chamber_presider", "chamber_seat_6", "debate_audience_4")) {
+            assertTrue(KnownLocations.isKnown(name), name);
+            assertEquals(2, KnownLocations.fallbackOffset(name).length);
+        }
+        assertTrue(KnownLocations.isKnown("Council Chamber"), "names are normalised like the registry does");
+        assertFalse(KnownLocations.isKnown("the_moon"));
+        assertFalse(KnownLocations.isKnown(null));
+    }
+
     @Test
     void legacyNpcNameIsMappedToARealCouncillor() {
         String resolved = RoutineManager.resolveAlias("\u00a72Policy Director Sorrel");

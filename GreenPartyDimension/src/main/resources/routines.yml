@@ -11,16 +11,28 @@
 #       duration_ticks: N       # expected duration (for scheduling)
 #       cooldown_ticks: N       # minimum ticks between repeats
 #       priority: N             # 0=normal, 5=council, 10=debate, 20=emergency
-#       weight: N               # random scheduling weight (0 = manual only)
+#       weight: N               # how often the director picks it (0 = never; command/chain only)
+#       conditions: [...]       # optional: all must hold or the routine does not start
 #       steps: [...]            # ordered list of steps
+#
+# The director (config.yml: routines.auto-schedule) starts routines by itself while players
+# are in the dimension. It picks at random, in proportion to weight, among the routines that
+# are off cooldown, whose conditions hold and whose councillors are all present and free.
 #
 # Step types: MOVE_TO, SIT, STAND, SAY, GROUP_SAY, WAIT, ANIMATE,
 #             TURN_FACE, EMOTE, BROADCAST, CONDITIONAL, CHAIN_ROUTINE
 #
-# Named locations: spawn, council_chamber, compost_processing, tree_farm,
-#   recycling_centre, chamber_presider, chamber_seat_1..6,
-#   tree_farm_oak, tree_farm_birch, tree_farm_centre,
-#   debate_podium_a, debate_podium_b, debate_audience_1..3
+# MOVE_TO: councillors walk along a real path (round walls, through doors). Several MOVE_TO
+#   steps in a row set everyone off together, and the script waits at the next other step
+#   until they have all arrived. Add "wait: false" to a MOVE_TO that should not be waited for.
+#
+# Conditions (for "conditions:" and CONDITIONAL steps): players_online, players_nearby,
+#   eco_score_high, eco_score_low, time_day, time_night, debate_not_active
+#
+# Named locations: spawn, council_entrance, council_chamber, chamber_presider,
+#   chamber_seat_1..6, compost_entrance, compost_processing, tree_farm_entrance, tree_farm,
+#   tree_farm_centre, tree_farm_oak, tree_farm_birch, recycling_entrance, recycling_centre,
+#   debate_podium_a, debate_podium_b, debate_audience_1..4   (see /location list)
 #
 # Timing guide:
 #   20 ticks  = 1 second
@@ -400,12 +412,9 @@ routines:
     cooldown_ticks: 24000   # 20-minute cooldown
     priority: 10            # Debate priority — overrides council routines
     weight: 5
+    conditions:
+      - "debate_not_active"   # never while a player-voted debate is running
     steps:
-
-      # — Conditional: only run if no other debate is active —
-      - type: CONDITIONAL
-        condition: "debate_not_active"
-        skip_steps: 0
 
       # — Pre-Debate Announcement —
       - type: BROADCAST
@@ -624,3 +633,161 @@ routines:
         npc: "Treasurer Daisy"
         location: "compost_processing"
         speed: WALK
+
+  # ──────────────────────────────────────────────────────────
+  # 4. COMPOST PLANT INSPECTION
+  #    Fern shows two colleagues round the composting floor.
+  #    ~1.5 minutes.
+  # ──────────────────────────────────────────────────────────
+  compost_inspection:
+    description: "Elder Fern walks two colleagues through the Compost Processing Plant"
+    required_npcs:
+      - "Elder Composting Sage Fern"
+      - "Junior Researcher Willow"
+      - "Environmental Auditor Clover"
+    duration_ticks: 2400
+    cooldown_ticks: 12000   # 10-minute cooldown
+    priority: 5
+    weight: 8
+    steps:
+
+      - type: BROADCAST
+        message: "§2§l[ Compost Plant ]§r §7Elder Fern is leading an inspection of the composting floor."
+        chat_only: true
+
+      - type: MOVE_TO
+        npc: "Elder Composting Sage Fern"
+        location: "compost_processing"
+        speed: WALK
+
+      - type: MOVE_TO
+        npc: "Junior Researcher Willow"
+        location: "compost_processing"
+        speed: WALK
+
+      - type: MOVE_TO
+        npc: "Environmental Auditor Clover"
+        location: "compost_processing"
+        speed: WALK
+
+      - type: TURN_FACE
+        npc: "Junior Researcher Willow"
+        face_target: "Elder Composting Sage Fern"
+
+      - type: TURN_FACE
+        npc: "Environmental Auditor Clover"
+        face_target: "Elder Composting Sage Fern"
+
+      - type: EMOTE
+        npc: "Elder Composting Sage Fern"
+        emote: THINKING
+
+      - type: GROUP_SAY
+        pause_per_line_ticks: 90
+        lines:
+          - speaker: "Elder Composting Sage Fern"
+            message: "Seventeen composters, all turning nicely. Breathe that in. That is the smell of progress."
+          - speaker: "Junior Researcher Willow"
+            message: "My readings say the smell is at 140% of the recommended level."
+          - speaker: "Elder Composting Sage Fern"
+            message: "Recommended by whom? I wrote the recommendation. I can write another."
+          - speaker: "Environmental Auditor Clover"
+            message: "I will need that in writing. On recycled paper. In triplicate."
+          - speaker: "Junior Researcher Willow"
+            message: "Should the hoppers be making that noise?"
+          - speaker: "Elder Composting Sage Fern"
+            message: "They have always made that noise. I once composted a shed in here."
+
+      - type: ANIMATE
+        npc: "Environmental Auditor Clover"
+        animation: ARM_SWING
+
+      - type: SAY
+        npc: "Environmental Auditor Clover"
+        message: "The audit finds the plant compliant. Pungent, but compliant."
+        pause_ticks: 80
+
+      - type: EMOTE
+        npc: "Elder Composting Sage Fern"
+        emote: CELEBRATE
+
+      - type: BROADCAST
+        message: "§2§l[ Compost Plant ]§r §7Inspection complete. The compost passed. It always passes."
+        chat_only: true
+
+  # ──────────────────────────────────────────────────────────
+  # 5. RECYCLING CENTRE AUDIT
+  #    Briar, Moss and the newest member check the sorting
+  #    hall. ~1.5 minutes.
+  # ──────────────────────────────────────────────────────────
+  recycling_audit:
+    description: "Three councillors audit the sorting zones of the Recycling Centre"
+    required_npcs:
+      - "Chief Eco-Warrior Briar"
+      - "Sustainability Guru Moss"
+      - "Newly Elected Member Reed"
+    duration_ticks: 2400
+    cooldown_ticks: 12000   # 10-minute cooldown
+    priority: 5
+    weight: 8
+    steps:
+
+      - type: BROADCAST
+        message: "§b§l[ Recycling Centre ]§r §7A surprise audit of the sorting hall is under way."
+        chat_only: true
+
+      - type: MOVE_TO
+        npc: "Chief Eco-Warrior Briar"
+        location: "recycling_centre"
+        speed: WALK
+
+      - type: MOVE_TO
+        npc: "Sustainability Guru Moss"
+        location: "recycling_centre"
+        speed: WALK
+
+      - type: MOVE_TO
+        npc: "Newly Elected Member Reed"
+        location: "recycling_centre"
+        speed: WALK
+
+      - type: TURN_FACE
+        npc: "Sustainability Guru Moss"
+        face_target: "Chief Eco-Warrior Briar"
+
+      - type: TURN_FACE
+        npc: "Newly Elected Member Reed"
+        face_target: "Chief Eco-Warrior Briar"
+
+      - type: ANIMATE
+        npc: "Chief Eco-Warrior Briar"
+        animation: ARM_SWING
+
+      - type: GROUP_SAY
+        pause_per_line_ticks: 90
+        lines:
+          - speaker: "Chief Eco-Warrior Briar"
+            message: "Four zones. Organic, glass, paper, general. Reed, which bin does a pizza box go in?"
+          - speaker: "Newly Elected Member Reed"
+            message: "Paper? No, organic. No... is there a fifth bin?"
+          - speaker: "Sustainability Guru Moss"
+            message: "The pizza box must first ask itself what it wishes to become."
+          - speaker: "Chief Eco-Warrior Briar"
+            message: "It goes in general waste, because somebody left the pizza in it."
+          - speaker: "Newly Elected Member Reed"
+            message: "I'm writing that down."
+          - speaker: "Sustainability Guru Moss"
+            message: "Write it on the box. Then recycle the box."
+
+      - type: EMOTE
+        npc: "Newly Elected Member Reed"
+        emote: GASP
+
+      - type: SAY
+        npc: "Chief Eco-Warrior Briar"
+        message: "Audit complete. The bins are overfull, which proves the system works."
+        pause_ticks: 80
+
+      - type: BROADCAST
+        message: "§b§l[ Recycling Centre ]§r §7Audit finished. Please keep sorting. Someone is always watching."
+        chat_only: true

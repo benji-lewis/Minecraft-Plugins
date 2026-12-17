@@ -197,28 +197,30 @@ announcements:
 # NPC Schedule System
 npc-schedule:
   enabled: true
-  # Movement speed in blocks per movement tick (every 4 ticks)
+  # Strolling speed between zones, in blocks per four ticks (0.22 = about 1 block a second)
   movement-speed: 0.22
   # Schedule update interval in ticks (600 = 30 seconds)
   update-interval-ticks: 600
-  # Zone waypoints (offset from world spawn)
-  zones:
-    council-chamber:
-      x-offset: 5
-      z-offset: 3
-      description: "The seat of Green Party governance. Most governance happens here."
-    compost-processing:
-      x-offset: 30
-      z-offset: 8
-      description: "The sacred composting facility. Fern lives here now."
-    tree-farm:
-      x-offset: -20
-      z-offset: 25
-      description: "Active reforestation zone. 847 saplings and counting."
-    recycling-centre:
-      x-offset: 15
-      z-offset: -30
-      description: "Primary waste processing hub. Bramble's favourite place."
+  # The four zones are the four structures (council chamber, compost plant, tree farm,
+  # recycling centre). Councillors walk to them along a real path; move the buildings with
+  # structures.offsets below.
+
+# Scripted Routines (the performances defined in routines.yml)
+routines:
+  # The director starts routines by itself while at least one player is in the dimension.
+  auto-schedule:
+    enabled: true
+    # Pause after the first player arrives before the first performance (600 = 30 seconds)
+    first-delay-ticks: 600
+    # The break between two performances is picked at random between these two values.
+    # Each routine's own cooldown_ticks (routines.yml) still applies on top.
+    min-gap-ticks: 1200   # 1 minute
+    max-gap-ticks: 3600   # 3 minutes
+  # Walking speed during routines, in blocks per tick (0.22 = about 4.4 blocks a second)
+  walk-speed: 0.22
+  # Keep the chunks around the structures and the spawn loaded while players are in the
+  # dimension, so councillors can walk to a building nobody is standing next to.
+  keep-chunks-loaded: true
 
 # Quest Chain System (Phase 3)
 quest-chains:
@@ -288,7 +290,8 @@ structures:
   enabled: true
   # Auto-generate structures when dimension loads (first time only)
   auto-generate: true
-  # Structure offsets from spawn (pre-set; edit only if your dimension layout changes)
+  # Structure offsets from spawn. Used when a structure is built; to move an existing one,
+  # remove the old building yourself, change the offset and run /structure rebuild <name>.
   offsets:
     council-chamber:  { x: 5,    z: 90  }
     compost-plant:    { x: 90,   z: 10  }

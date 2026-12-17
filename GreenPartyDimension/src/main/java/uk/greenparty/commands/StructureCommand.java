@@ -62,14 +62,18 @@ public class StructureCommand implements CommandExecutor, TabCompleter {
                 if (args.length < 2) { player.sendMessage("§cUsage: §a/structure rebuild <name>"); return true; }
                 StructureManager sm = plugin.getStructureManager();
                 StructureManager.StructureInfo info = sm.getStructure(args[1]);
-                if (info != null) {
-                    info.built = false;
-                    sm.saveData();
-                    player.sendMessage("§2[Structures] §aRebuild queued for " + info.displayName
-                        + "§a. Restart or re-init dimension to rebuild.");
-                } else {
+                if (info == null) {
                     player.sendMessage("§cUnknown structure: §7" + args[1]);
+                    return true;
                 }
+                World world = plugin.getDimensionManager().getVerdantWorld();
+                if (world == null) {
+                    player.sendMessage("§c[Structures] The Verdant Utopia is not loaded — nothing was rebuilt.");
+                    return true;
+                }
+                info.built = false;
+                sm.saveData();
+                startRebuild(player, sm, world, info.displayName);
             }
             case "rebuild-all", "regenerate" -> {
                 if (!canRebuild(player)) {
@@ -110,10 +114,30 @@ public class StructureCommand implements CommandExecutor, TabCompleter {
         }
         sm.saveData();
 
-        player.sendMessage("§2[Structures] §aAll 4 structures marked for rebuild. Regenerating now — stand back!");
         plugin.getLogger().info("[Structures] Admin " + player.getName() + " triggered a full structure rebuild via /structure rebuild-all.");
+        startRebuild(player, sm, world, "§aall 4 structures");
+    }
 
-        sm.initialiseStructures(world);
+    /**
+     * Rebuilds whatever is marked as unbuilt, on the ground, replacing the old copy, and
+     * re-registers the routine locations when it is done.
+     */
+    private void startRebuild(Player player, StructureManager sm, World world, String what) {
+        // Councillors may be standing inside; end their routines before the walls move.
+        plugin.getRoutineManager().stopAll();
+        boolean queued = sm.buildMissingStructures(world, () -> {
+            plugin.refreshStructureLocations(world);
+            if (player.isOnline()) {
+                player.sendMessage("§2[Structures] §aRebuild finished. Routine locations were updated — see the"
+                    + " server log for the walkability check.");
+            }
+        });
+        if (queued) {
+            player.sendMessage("§2[Structures] §aRebuilding " + what + "§a on the ground now — stand back!"
+                + " §7(Anything stored inside the old building is removed.)");
+        } else {
+            player.sendMessage("§e[Structures] A rebuild is already in progress — try again in a few seconds.");
+        }
     }
 
     /** Rebuilding is allowed for admins and holders of the dedicated rebuild node. */

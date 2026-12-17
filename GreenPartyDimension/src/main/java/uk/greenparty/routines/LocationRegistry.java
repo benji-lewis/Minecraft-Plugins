@@ -113,6 +113,22 @@ public class LocationRegistry {
         return Collections.unmodifiableSet(locations.keySet());
     }
 
+    /**
+     * Returns a copy of every registered location.
+     *
+     * @return the locations by normalised name
+     */
+    public Map<String, Location> snapshot() {
+        Map<String, Location> copy = new java.util.TreeMap<>();
+        locations.forEach((name, loc) -> copy.put(name, loc.clone()));
+        return copy;
+    }
+
+    /** Removes every registered location (used before structures are registered afresh). */
+    public void clear() {
+        locations.clear();
+    }
+
     /** Returns the total number of registered locations. */
     public int size() {
         return locations.size();

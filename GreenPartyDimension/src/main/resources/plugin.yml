@@ -40,13 +40,13 @@ commands:
     usage: /quest <list|start <name>|progress|abandon>
     aliases: [quests, q]
   routine:
-    description: Scripted NPC routine management — trigger, stop, and inspect council routines
-    usage: /routine <list|trigger <name>|stop <npc_name>|info <name>>
+    description: Scripted NPC routine management — inspect, trigger and stop council routines
+    usage: /routine <list|info <name>|status|trigger <name> [force]|stop <npc_name|all>|auto <on|off>|reload>
     aliases: [routines]
     permission: greenparty.use
   npc:
-    description: NPC information and schedule viewer
-    usage: /npc info <npc_name> | /npc routine info <npc_name>
+    description: Where a councillor is, their schedule and their current routine
+    usage: /npc info <npc_name>
   debate:
     description: Vote in councillor debates
     usage: /debate <vote <councillor_name>|status>
@@ -62,7 +62,7 @@ commands:
     permission: greenparty.cosmetics
     aliases: [cosmetic, cos]
   structure:
-    description: View structure information
+    description: View structure information and rebuild structures
     usage: /structure <list|info <name>|rebuild <name>|rebuild-all|regenerate>
     permission: greenparty.structure
     aliases: [structures, str]
