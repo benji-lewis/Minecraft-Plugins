@@ -24,6 +24,7 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
+          cache-dependency-path: GreenPartyDimension/pom.xml
       - name: Run tests
         run: mvn -B -f GreenPartyDimension/pom.xml test
       - name: Set build version

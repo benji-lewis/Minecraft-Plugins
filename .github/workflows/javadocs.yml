@@ -26,6 +26,7 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
+          cache-dependency-path: Protestors/pom.xml
       - name: Generate JavaDocs
         run: mvn -f Protestors/pom.xml -DskipTests javadoc:javadoc
       - name: Upload JavaDocs artifact
