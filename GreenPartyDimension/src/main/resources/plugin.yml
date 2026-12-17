@@ -45,11 +45,11 @@ commands:
     aliases: [routines]
     permission: greenparty.use
   npc:
-    description: Where a councillor is, their schedule and their current routine
+    description: Where a councillor is, what they are doing and their daily roster
     usage: /npc info <npc_name>
   debate:
     description: Vote in councillor debates
-    usage: /debate <vote <councillor_name>|status>
+    usage: /debate <vote <councillor_name>|status|start>
     aliases: [debates]
   leaderboard:
     description: View top 10 rankings in a category

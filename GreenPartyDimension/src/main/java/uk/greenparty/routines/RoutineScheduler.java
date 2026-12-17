@@ -101,4 +101,24 @@ public final class RoutineScheduler {
         long allowance = Math.max(6000L, durationTicks * 3L);
         return currentTick - startedTick > allowance;
     }
+
+    /**
+     * Decides whether what a councillor is doing right now stops a routine from starting.
+     *
+     * <p>This is the one rule for "busy": a councillor who is idle or on duty (an ambient
+     * routine) is always available; one who is performing is unavailable to the director,
+     * and available to an explicitly triggered routine only if that has a higher priority.</p>
+     *
+     * @param idle            whether the councillor is in no routine at all
+     * @param ambient         whether their current routine is ambient (duty)
+     * @param runningPriority the priority of their current routine
+     * @param wantedPriority  the priority of the routine that wants them
+     * @param director        whether the director is asking (it never interrupts a performance)
+     * @return {@code true} if the councillor cannot be taken
+     */
+    public static boolean isBusy(boolean idle, boolean ambient, int runningPriority, int wantedPriority,
+                                 boolean director) {
+        if (idle || ambient) return false;
+        return director || runningPriority >= wantedPriority;
+    }
 }

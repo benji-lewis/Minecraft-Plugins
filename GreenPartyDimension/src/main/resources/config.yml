@@ -199,10 +199,10 @@ npc-schedule:
   enabled: true
   # Strolling speed between zones, in blocks per four ticks (0.22 = about 1 block a second)
   movement-speed: 0.22
-  # Schedule update interval in ticks (600 = 30 seconds)
-  update-interval-ticks: 600
   # The four zones are the four structures (council chamber, compost plant, tree farm,
-  # recycling centre). Councillors walk to them along a real path; move the buildings with
+  # recycling centre). Each councillor has a daily roster of zones; whenever they are not in
+  # a performance or a debate, the routine director puts them "on duty" at the rostered
+  # building and they walk there along a real path. Move the buildings with
   # structures.offsets below.
 
 # Scripted Routines (the performances defined in routines.yml)
@@ -290,6 +290,10 @@ structures:
   enabled: true
   # Auto-generate structures when dimension loads (first time only)
   auto-generate: true
+  # Lay a lamp-lit path from the spawn to each building, with a signpost at the spawn
+  paths: true
+  # Particles and the odd sound around the buildings while a player is within 48 blocks
+  ambience: true
   # Structure offsets from spawn. Used when a structure is built; to move an existing one,
   # remove the old building yourself, change the offset and run /structure rebuild <name>.
   offsets:

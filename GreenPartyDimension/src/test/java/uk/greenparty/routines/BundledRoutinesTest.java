@@ -196,6 +196,14 @@ class BundledRoutinesTest {
     }
 
     @Test
+    void everySpotABuildingDeclaresIsALocationRoutinesMayUse() {
+        for (uk.greenparty.structures.StructureBlueprint blueprint : uk.greenparty.structures.StructureBlueprints.all()) {
+            blueprint.spots().forEach(spot -> assertTrue(KnownLocations.isKnown(spot.name()),
+                blueprint.id() + " declares " + spot.name() + ", which is missing from KnownLocations"));
+        }
+    }
+
+    @Test
     void legacyNpcNameIsMappedToARealCouncillor() {
         String resolved = RoutineManager.resolveAlias("\u00a72Policy Director Sorrel");
         assertEquals("Policy Officer Sedge", resolved);

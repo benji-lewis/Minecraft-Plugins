@@ -143,6 +143,8 @@ public class RoutineCommand implements CommandExecutor, TabCompleter {
         if (running.isEmpty()) {
             sender.sendMessage("§7Nothing is being performed right now.");
         }
+        sender.sendMessage("§7Councillors on duty: §a" + rm.getOnDutyCount()
+            + " §8(following the daily roster; see /npc info <name>)");
         for (Routine routine : running) {
             int step = rm.getCurrentStep(routine);
             List<RoutineStep> steps = routine.getSteps();
@@ -159,6 +161,12 @@ public class RoutineCommand implements CommandExecutor, TabCompleter {
         } else {
             sender.sendMessage("§7Director: §aon §8— next pick in about " + seconds(rm.getTicksUntilNextAuto())
                 + " while players are in the dimension");
+        }
+        var debates = plugin.getDebateManager();
+        if (debates != null && plugin.getConfig().getBoolean("debates.enabled", true)
+                && !debates.isDebateActive() && !debates.isPreDebateCountdown()) {
+            sender.sendMessage("§7Next player-voted debate: §8in about " + seconds(debates.getTicksUntilNextDebate())
+                + ", when the stage is free");
         }
         sender.sendMessage("§7Councillors walking: §a" + rm.getMover().activeWalks());
     }
@@ -202,15 +210,16 @@ public class RoutineCommand implements CommandExecutor, TabCompleter {
 
         String npcName = String.join(" ", Arrays.copyOfRange(args, 1, args.length));
         NpcRoutineState state = rm.getNpcState(npcName);
-        if (state.isIdle()) {
-            sender.sendMessage("§7" + npcName + " is not in a routine.");
+        if (state.isIdle() || state.getCurrentRoutine().isAmbient()) {
+            sender.sendMessage("§7" + npcName + " is not performing anything"
+                + (state.isIdle() ? "." : " (only on duty)."));
             return;
         }
 
         String routineName = state.getCurrentRoutine().getName();
         rm.stopNpcRoutine(npcName);
         sender.sendMessage("§2Stopped routine '§a" + routineName + "§2' for everyone taking part.");
-        sender.sendMessage("§8They will return to their normal schedule.");
+        sender.sendMessage("§8They will go back on duty.");
     }
 
     // ─── /routine auto <on|off> ───────────────────────────────────────────────

@@ -76,7 +76,8 @@ public class DebateCommand implements CommandExecutor, TabCompleter {
             int minutes = plugin.getConfig().getInt("debates.announcement-offset-ticks", 2400) / (20 * 60);
             player.sendMessage("§2§lDEBATE ANNOUNCED! §7The council will convene in " + minutes + " minute(s). Voting opens when it begins.");
         } else {
-            player.sendMessage("§cCould not start debate — one may already be active or pending.");
+            player.sendMessage("§cCould not start a debate. §7Debates may be disabled, fewer than two councillors"
+                + " may be loaded, or they are in a performance that outranks it.");
         }
     }
 
@@ -92,7 +93,9 @@ public class DebateCommand implements CommandExecutor, TabCompleter {
             player.sendMessage("§2§l===========================");
         } else if (!dm.isDebateActive()) {
             player.sendMessage("§7No debate is currently active.");
-            player.sendMessage("§8Debates occur every 30 minutes. The council runs a very tight schedule.");
+            long seconds = dm.getTicksUntilNextDebate() / 20;
+            player.sendMessage("§8The next one is due in about " + Math.max(1, (seconds + 59) / 60)
+                + " minute(s), once the councillors are free. The council runs a very tight schedule.");
         } else {
             player.sendMessage("§2§l===== Current Debate =====");
             player.sendMessage("§e" + dm.getDebateTitle());

@@ -1,59 +1,63 @@
 package uk.greenparty.managers;
 
-import com.google.gson.*;
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
 import com.google.gson.reflect.TypeToken;
-import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.format.NamedTextColor;
-import net.kyori.adventure.text.format.TextDecoration;
-import org.bukkit.*;
-import org.bukkit.block.*;
-import org.bukkit.block.sign.Side;
-import org.bukkit.block.sign.SignSide;
-import org.bukkit.block.data.*;
-import org.bukkit.block.data.type.Stairs;
-import org.bukkit.block.data.type.Slab;
-import org.bukkit.block.data.type.TrapDoor;
-import org.bukkit.block.data.type.Door;
-import org.bukkit.block.data.Orientable;
+import org.bukkit.Bukkit;
+import org.bukkit.Location;
+import org.bukkit.Material;
+import org.bukkit.Particle;
+import org.bukkit.Sound;
+import org.bukkit.World;
+import org.bukkit.block.BlockFace;
 import org.bukkit.entity.Player;
+import org.bukkit.scheduler.BukkitTask;
 import uk.greenparty.GreenPartyPlugin;
-import uk.greenparty.util.AtomicFileWriter;
 import uk.greenparty.routines.LocationRegistry;
 import uk.greenparty.routines.RoutineManager;
 import uk.greenparty.routines.pathing.PathNode;
 import uk.greenparty.routines.pathing.Pathfinder;
 import uk.greenparty.routines.pathing.WorldWalkGrid;
+import uk.greenparty.structures.StructureBlueprint;
+import uk.greenparty.structures.StructureBlueprint.Emitter;
+import uk.greenparty.structures.StructureBlueprint.Spot;
+import uk.greenparty.structures.StructureBlueprints;
+import uk.greenparty.structures.StructureBlueprints.LegacyLayout;
+import uk.greenparty.structures.WorldBlockCanvas;
+import uk.greenparty.util.AtomicFileWriter;
 
-import java.io.*;
+import java.io.File;
+import java.io.FileReader;
+import java.io.IOException;
+import java.io.Reader;
+import java.io.Writer;
 import java.lang.reflect.Type;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.Set;
 
 /**
- * StructureManager — Phase 4 auto-generation of 4 themed structures.
+ * StructureManager — builds and looks after the four landmark buildings.
  *
- * Builds magnificent landmarks so players know this is a serious utopia,
- * not just a flat green field with composters. (It is also that. But now with buildings.)
+ * <p>Each building is described by a {@link StructureBlueprint} (its blocks and the named
+ * spots councillors use). This class decides where a blueprint goes, draws it into the world,
+ * remembers it across restarts, registers its spots with the routine engine, lays paths from
+ * the world spawn to each entrance and runs a little ambience around the buildings.</p>
  *
- * Structures built once on dimension startup, persisted across restarts.
- *
- * v1.4.1: Dynamic ground detection — scans downward to find solid ground beneath
- *         surface vegetation (flowers, tall grass, etc.) so structures spawn at
- *         the correct Y level on uneven terrain.
- * v1.4.3: Initialize 4 default structures on fresh start so initialiseStructures()
- *         always has entries to detect and build even when structures.json is absent.
- * v1.4.4: Add entrance signs to each structure; fix directional block data
- *         (stairs facing, door hinge/facing, log axis, trapdoor orientation).
- * Later:  Buildings sit on the ground. The ground level is measured on the terrain around
- *         the footprint (ignoring trees, plants and any earlier copy of the building) instead
- *         of the single centre column, which put a building on top of a tree or on the roof
- *         of its previous self. Floors and doorways are level with the ground outside (or
- *         one step up) and the spots registered for routines are places a councillor can
- *         actually stand and walk to.
+ * <p>Buildings sit on the ground: the ground level is measured on the terrain around the
+ * footprint (ignoring trees, plants and any earlier copy of the building), and the floor
+ * replaces the ground block so that walking in from outside is level.</p>
  */
 public class StructureManager {
 
     private final GreenPartyPlugin plugin;
     private final Gson gson = new GsonBuilder().setPrettyPrinting().create();
+    private final Random random = new Random();
     private File dataFile;
 
     /** Fallback Y if ground scan fails (should rarely be used). */
@@ -61,13 +65,76 @@ public class StructureManager {
 
     /**
      * Version of the buildings' layout (floor levels, doorways, interior spots). Structures
-     * saved with an older version still work, but councillors may not be able to walk into
-     * them until they are rebuilt.
+     * saved with an older version keep working with the spots of their own layout, but only
+     * get the new buildings, paths and ambience once they are rebuilt.
      */
-    static final int LAYOUT_VERSION = 2;
+    static final int LAYOUT_VERSION = 3;
+
+    /** How far above its ground a building of a previous layout could reach. */
+    private static final int LEGACY_HEIGHT = 18;
+
+    /** A path never starts closer than this to the world spawn point. */
+    private static final int PATH_SPAWN_CLEARANCE = 3;
+
+    /** Distance along a path between two lamp posts. */
+    private static final int LAMP_SPACING = 8;
+
+    /** Players further than this from a building do not get its ambience. */
+    private static final double AMBIENCE_RANGE = 48.0;
+
+    private static final Set<Material> PATH_SURFACES =
+        EnumSet.of(Material.DIRT_PATH, Material.GRAVEL, Material.COARSE_DIRT);
+
+    private static final Map<String, Sound[]> AMBIENT_SOUNDS = Map.of(
+        "council_chamber", new Sound[]{Sound.ITEM_BOOK_PAGE_TURN, Sound.BLOCK_BELL_USE},
+        "compost_plant", new Sound[]{Sound.BLOCK_COMPOSTER_FILL, Sound.BLOCK_COMPOSTER_READY},
+        "tree_farm", new Sound[]{Sound.ENTITY_BEE_POLLINATE, Sound.BLOCK_GRASS_STEP},
+        "recycling_centre", new Sound[]{Sound.BLOCK_PISTON_EXTEND, Sound.BLOCK_IRON_TRAPDOOR_CLOSE});
 
     /** Set while staggered build tasks are queued, so two rebuilds cannot overlap. */
     private boolean building;
+
+    private BukkitTask ambienceTask;
+
+    // Structure records
+    private final Map<String, StructureInfo> structures = new LinkedHashMap<>();
+
+    /** What is saved about one building. */
+    public static class StructureInfo {
+        public String id;
+        public String displayName;
+        public int x, y, z;
+        public String description;
+        public boolean built;
+        /** The {@link StructureManager#LAYOUT_VERSION} this structure was built with. */
+        public int layoutVersion;
+        /** Whether the path from the world spawn to this building has been laid. */
+        public boolean pathBuilt;
+        public List<String> assignedNpcs = new ArrayList<>();
+
+        public StructureInfo() {}
+
+        public StructureInfo(String id, String displayName, int x, int y, int z, String description) {
+            this.id = id;
+            this.displayName = displayName;
+            this.x = x;
+            this.y = y;
+            this.z = z;
+            this.description = description;
+            this.built = false;
+        }
+
+        public String locationString() {
+            return "§8(" + x + ", " + y + ", " + z + ")";
+        }
+    }
+
+    public StructureManager(GreenPartyPlugin plugin) {
+        this.plugin = plugin;
+        loadData();
+    }
+
+    // ─── Ground and site ──────────────────────────────────────────────────────
 
     /**
      * Measures the ground level for a building: the median height of the natural terrain on a
@@ -101,31 +168,39 @@ public class StructureManager {
     }
 
     private void addTerrainSample(List<Integer> samples, World world, int x, int z) {
-        for (int y = world.getHighestBlockYAt(x, z); y >= world.getMinHeight(); y--) {
-            if (StructurePlacement.isTerrain(world.getBlockAt(x, y, z).getType())) {
-                samples.add(y);
-                return;
-            }
+        int y = terrainY(world, x, z);
+        if (y != Integer.MIN_VALUE) {
+            samples.add(y);
         }
     }
 
-    /**
-     * Clears the space a building is about to occupy: plants and trees standing on the site
-     * and, when the building is being rebuilt at a different height, the old copy of it.
-     *
-     * @param height how many blocks above the ground the building reaches
-     */
-    private void prepareSite(World world, String id, int cx, int cy, int cz, int rx, int rz, int height) {
-        int maxY = world.getMaxHeight() - 1;
-        fillBlocks(world, cx - rx - 1, cy + 1, cz - rz - 1, cx + rx + 1, Math.min(maxY, cy + height), cz + rz + 1,
-            Material.AIR);
+    /** Returns the Y of the topmost terrain block in a column, or {@code Integer.MIN_VALUE}. */
+    private int terrainY(World world, int x, int z) {
+        for (int y = world.getHighestBlockYAt(x, z); y >= world.getMinHeight(); y--) {
+            if (StructurePlacement.isTerrain(world.getBlockAt(x, y, z).getType())) {
+                return y;
+            }
+        }
+        return Integer.MIN_VALUE;
+    }
 
-        StructureInfo old = structures.get(id);
+    /**
+     * Clears the space a building is about to occupy: plants and trees standing on the site,
+     * the previous copy of the building and, when that stood higher, the part of it above.
+     */
+    private void prepareSite(World world, StructureBlueprint blueprint, int cx, int cy, int cz) {
+        int rx = blueprint.radiusX() + 1;
+        int rz = blueprint.radiusZ() + 1;
+        int reach = Math.max(blueprint.height() + 2, LEGACY_HEIGHT);
+        int maxY = world.getMaxHeight() - 1;
+        fillBlocks(world, cx - rx, cy + 1, cz - rz, cx + rx, Math.min(maxY, cy + reach), cz + rz, Material.AIR);
+
+        StructureInfo old = structures.get(blueprint.id());
         if (old != null && old.x == cx && old.z == cz && old.y > cy) {
-            plugin.getLogger().info("[Structures] Removing the old copy of " + id + " at Y=" + old.y
+            plugin.getLogger().info("[Structures] Removing the old copy of " + blueprint.id() + " at Y=" + old.y
                 + " (the ground is at Y=" + cy + ").");
-            fillBlocks(world, cx - rx - 1, old.y, cz - rz - 1, cx + rx + 1, Math.min(maxY, old.y + height),
-                cz + rz + 1, Material.AIR);
+            fillBlocks(world, cx - rx, old.y, cz - rz, cx + rx, Math.min(maxY, old.y + reach), cz + rz,
+                Material.AIR);
         }
     }
 
@@ -134,39 +209,14 @@ public class StructureManager {
         return plugin.getConfig().getInt("structures.offsets." + key + "." + axis, fallback);
     }
 
-    // Structure records
-    private final Map<String, StructureInfo> structures = new LinkedHashMap<>();
-
-    public static class StructureInfo {
-        public String id;
-        public String displayName;
-        public int x, y, z;
-        public String description;
-        public boolean built;
-        /** The {@link StructureManager#LAYOUT_VERSION} this structure was built with. */
-        public int layoutVersion;
-        public List<String> assignedNpcs = new ArrayList<>();
-
-        public StructureInfo() {}
-
-        public StructureInfo(String id, String displayName, int x, int y, int z, String description) {
-            this.id = id;
-            this.displayName = displayName;
-            this.x = x;
-            this.y = y;
-            this.z = z;
-            this.description = description;
-            this.built = false;
+    private void fillBlocks(World world, int x1, int y1, int z1, int x2, int y2, int z2, Material mat) {
+        for (int x = Math.min(x1, x2); x <= Math.max(x1, x2); x++) {
+            for (int y = Math.min(y1, y2); y <= Math.max(y1, y2); y++) {
+                for (int z = Math.min(z1, z2); z <= Math.max(z1, z2); z++) {
+                    world.getBlockAt(x, y, z).setType(mat, false);
+                }
+            }
         }
-
-        public String locationString() {
-            return "§8(" + x + ", " + y + ", " + z + ")";
-        }
-    }
-
-    public StructureManager(GreenPartyPlugin plugin) {
-        this.plugin = plugin;
-        loadData();
     }
 
     // ─── Public API ───────────────────────────────────────────────────────────
@@ -191,8 +241,9 @@ public class StructureManager {
     }
 
     /**
-     * Builds every structure that is not marked as built, regardless of the config switches.
-     * Used on startup (through {@link #initialiseStructures}) and by {@code /structure rebuild}.
+     * Builds every structure that is not marked as built, regardless of the config switches,
+     * then lays any missing path from the world spawn to a building. Used on startup (through
+     * {@link #initialiseStructures}) and by {@code /structure rebuild}.
      *
      * @param world      the Verdant Utopia world
      * @param onComplete run once the structures are in place; may be {@code null}
@@ -202,49 +253,71 @@ public class StructureManager {
         if (world == null) return false;
         if (building) return false;
 
-        Location spawn = world.getSpawnLocation();
-        int sx = spawn.getBlockX();
-        int sz = spawn.getBlockZ();
-
-        boolean anyUnbuilt = false;
-        for (String name : new String[]{"council_chamber", "compost_plant", "tree_farm", "recycling_centre"}) {
-            StructureInfo info = structures.get(name);
-            if (info == null || !info.built) { anyUnbuilt = true; break; }
+        List<StructureBlueprint> missing = new ArrayList<>();
+        for (StructureBlueprint blueprint : StructureBlueprints.all()) {
+            StructureInfo info = structures.get(blueprint.id());
+            if (info == null || !info.built) {
+                missing.add(blueprint);
+            }
         }
 
-        if (!anyUnbuilt) {
-            plugin.getLogger().info("[Structures] All 4 structures already exist — skipping generation.");
+        if (missing.isEmpty()) {
+            plugin.getLogger().info("[Structures] All " + StructureBlueprints.all().size()
+                + " structures already exist — skipping generation.");
+            layMissingPaths(world);
             if (onComplete != null) onComplete.run();
             return true;
         }
 
-        plugin.getLogger().info("[Structures] Generating Phase 4 structures. The planning committee approved this in record time (2 meetings).");
+        plugin.getLogger().info("[Structures] Generating " + missing.size()
+            + " structure(s). The planning committee approved this in record time (2 meetings).");
         building = true;
 
-        // Build with staggered delays to reduce per-tick workload
-        Bukkit.getScheduler().runTaskLater(plugin, () -> {
-            buildCouncilChamber(world, sx, sz);
-            saveData();
-        }, 30L);
-        Bukkit.getScheduler().runTaskLater(plugin, () -> {
-            buildCompostPlant(world, sx, sz);
-            saveData();
-        }, 60L);
-        Bukkit.getScheduler().runTaskLater(plugin, () -> {
-            buildTreeFarm(world, sx, sz);
-            saveData();
-        }, 90L);
-        Bukkit.getScheduler().runTaskLater(plugin, () -> {
-            try {
-                buildRecyclingCentre(world, sx, sz);
-                saveData();
-                plugin.getLogger().info("[Structures] All 4 structures complete. The Verdant Utopia is now truly civilised.");
-            } finally {
-                building = false;
-            }
-            if (onComplete != null) onComplete.run();
-        }, 120L);
+        // One building every 30 ticks, to spread the block changes over several ticks.
+        long delay = 30L;
+        for (int i = 0; i < missing.size(); i++) {
+            StructureBlueprint blueprint = missing.get(i);
+            boolean last = i == missing.size() - 1;
+            Bukkit.getScheduler().runTaskLater(plugin, () -> {
+                try {
+                    build(world, blueprint);
+                    saveData();
+                } catch (RuntimeException e) {
+                    plugin.getLogger().warning("[Structures] Building " + blueprint.id() + " failed: " + e);
+                } finally {
+                    if (last) building = false;
+                }
+                if (last) {
+                    plugin.getLogger().info("[Structures] Construction complete. The Verdant Utopia is now truly civilised.");
+                    layMissingPaths(world);
+                    if (onComplete != null) onComplete.run();
+                }
+            }, delay);
+            delay += 30L;
+        }
         return true;
+    }
+
+    /** Draws one blueprint into the world, on the ground, and records it. */
+    private void build(World world, StructureBlueprint blueprint) {
+        Location spawn = world.getSpawnLocation();
+        int cx = spawn.getBlockX() + offset(blueprint.configKey(), "x", blueprint.defaultOffsetX());
+        int cz = spawn.getBlockZ() + offset(blueprint.configKey(), "z", blueprint.defaultOffsetZ());
+        int cy = findGroundY(world, cx, cz, blueprint.radiusX(), blueprint.radiusZ());
+        prepareSite(world, blueprint, cx, cy, cz);
+
+        plugin.getLogger().info("[Structures] Building " + blueprint.id() + " at " + cx + ", " + cy + ", " + cz);
+
+        WorldBlockCanvas canvas = new WorldBlockCanvas(world, cx, cy, cz);
+        blueprint.build(canvas);
+        canvas.finish();
+
+        StructureInfo info = new StructureInfo(blueprint.id(), blueprint.displayName(), cx, cy, cz,
+            blueprint.description());
+        info.assignedNpcs.addAll(blueprint.assignedNpcs());
+        info.layoutVersion = LAYOUT_VERSION;
+        info.built = true;
+        structures.put(blueprint.id(), info);
     }
 
     public StructureInfo getStructure(String id) {
@@ -261,6 +334,11 @@ public class StructureManager {
         return new Location(world, info.x, info.y, info.z);
     }
 
+    /** Whether a structure stands in the world with the current layout. */
+    private static boolean isCurrent(StructureInfo info) {
+        return info != null && info.built && info.layoutVersion >= LAYOUT_VERSION;
+    }
+
     // ─── Location Registry Integration ───────────────────────────────────────
 
     /**
@@ -268,10 +346,11 @@ public class StructureManager {
      * location registry, and checks that councillors can walk from each entrance to the
      * spots inside.
      *
-     * <p>Every spot is moved onto the nearest cell a councillor can stand in, so a routine
-     * never sends someone into a floor, a podium or a cauldron. Structures that float above
-     * the ground or were built with an older layout are reported in the log with the command
-     * that fixes them.</p>
+     * <p>The spots come from the building's {@link StructureBlueprint}; a structure that was
+     * built with a previous layout and not rebuilt yet gets the spots of that layout instead.
+     * Every spot is moved onto the nearest cell a councillor can stand in. Structures that
+     * float above the ground or still have an older layout are reported in the log with the
+     * command that fixes them.</p>
      *
      * @param registry the shared registry
      * @param world    the Verdant Utopia world
@@ -280,104 +359,76 @@ public class StructureManager {
         if (registry == null || world == null) return;
 
         int registered = 0;
+        for (StructureBlueprint blueprint : StructureBlueprints.all()) {
+            StructureInfo info = structures.get(blueprint.id());
+            if (info == null || !info.built) {
+                plugin.getLogger().warning("[LocationRegistry] " + blueprint.id()
+                    + " is not built yet — skipping its locations.");
+                continue;
+            }
 
-        // ── Council Chamber: floor level with the ground, open doorways north and south ──
-        StructureInfo chamber = builtStructure("council_chamber", 9, 9, world);
-        if (chamber != null) {
-            registerSpot(registry, world, chamber, "council_entrance", 0, 1, 12);
-            registerSpot(registry, world, chamber, "council_chamber",  0, 1,  5);  // open floor south of the podium
-            registerSpot(registry, world, chamber, "chamber_presider", 0, 2,  1);  // on the podium, behind the lectern
-            registerSpot(registry, world, chamber, "chamber_seat_1",   3, 2, -4);  // north row
-            registerSpot(registry, world, chamber, "chamber_seat_2",  -3, 2, -4);  // north row
-            registerSpot(registry, world, chamber, "chamber_seat_3",   4, 2,  3);  // east row
-            registerSpot(registry, world, chamber, "chamber_seat_4",  -4, 2,  3);  // west row
-            registerSpot(registry, world, chamber, "chamber_seat_5",   4, 2, -3);  // east row
-            registerSpot(registry, world, chamber, "chamber_seat_6",  -4, 2, -3);  // west row
-            registered += 9;
-            verifyReachable(registry, world, chamber, "council_entrance", "council_chamber", "chamber_presider",
-                "chamber_seat_1", "chamber_seat_2", "chamber_seat_3", "chamber_seat_4", "chamber_seat_5",
-                "chamber_seat_6");
-        }
+            List<Spot> spots = blueprint.spots();
+            String entrance = blueprint.entranceSpot();
+            int rx = blueprint.radiusX();
+            int rz = blueprint.radiusZ();
+            LegacyLayout legacy = isCurrent(info) ? null : StructureBlueprints.legacyLayout(blueprint.id());
+            if (legacy != null) {
+                spots = legacy.spots();
+                entrance = legacy.entrance();
+                rx = legacy.radiusX();
+                rz = legacy.radiusZ();
+            }
 
-        // ── Tree Farm: raised bed floor, one step up through the door ─────────
-        StructureInfo farm = builtStructure("tree_farm", 10, 10, world);
-        if (farm != null) {
-            registerSpot(registry, world, farm, "tree_farm_entrance", 0, 1, -12);
-            registerSpot(registry, world, farm, "tree_farm",          2, 2,   0);  // grass strip beside the centre bed
-            registerSpot(registry, world, farm, "tree_farm_centre",   2, 2,   0);  // alias
-            registerSpot(registry, world, farm, "tree_farm_oak",     -5, 2,   0);  // west bed
-            registerSpot(registry, world, farm, "tree_farm_birch",    5, 2,   0);  // east bed
-            registered += 5;
-            verifyReachable(registry, world, farm, "tree_farm_entrance", "tree_farm", "tree_farm_oak",
-                "tree_farm_birch");
-        }
-
-        // ── Compost Plant: floor level with the ground, door on the north side ─
-        StructureInfo compost = builtStructure("compost_plant", 8, 6, world);
-        if (compost != null) {
-            registerSpot(registry, world, compost, "compost_entrance",   0, 1, -9);
-            registerSpot(registry, world, compost, "compost_processing", 0, 1, -2);  // aisle between composter rows
-            registered += 2;
-            verifyReachable(registry, world, compost, "compost_entrance", "compost_processing");
-        }
-
-        // ── Recycling Centre: raised floor, one step up through the door ──────
-        StructureInfo recycling = builtStructure("recycling_centre", 8, 7, world);
-        if (recycling != null) {
-            registerSpot(registry, world, recycling, "recycling_entrance", 1, 1, -10);
-            registerSpot(registry, world, recycling, "recycling_centre",   4, 2,   0);  // east sorting hall
-            registered += 2;
-            verifyReachable(registry, world, recycling, "recycling_entrance", "recycling_centre");
+            checkSite(world, info, rx, rz);
+            List<String> interior = new ArrayList<>();
+            for (Spot spot : spots) {
+                Location wanted = new Location(world, info.x + spot.dx() + 0.5, info.y + spot.dy(),
+                    info.z + spot.dz() + 0.5);
+                registry.register(spot.name(), RoutineManager.snapToStandable(wanted));
+                registered++;
+                if (!spot.name().equals(entrance)) {
+                    interior.add(spot.name());
+                }
+            }
+            verifyReachable(registry, world, info, entrance, interior);
         }
 
         plugin.getLogger().info("[LocationRegistry] Registered " + registered + " structure locations.");
     }
 
     /**
-     * Returns a structure if it is built, after loading its chunks and reporting problems
-     * with where or how it was built.
+     * Loads a built structure's chunks and reports problems with where or how it was built.
      */
-    private StructureInfo builtStructure(String id, int rx, int rz, World world) {
-        StructureInfo info = structures.get(id);
-        if (info == null || !info.built) {
-            plugin.getLogger().warning("[LocationRegistry] " + id + " is not built yet — skipping its locations.");
-            return null;
-        }
-
-        // Make sure the building and the ring around it are loaded for the checks below.
-        // These chunks already exist, so this is a plain load, a handful per structure.
-        for (int chunkX = (info.x - rx - 4) >> 4; chunkX <= (info.x + rx + 4) >> 4; chunkX++) {
-            for (int chunkZ = (info.z - rz - 13) >> 4; chunkZ <= (info.z + rz + 13) >> 4; chunkZ++) {
+    private void checkSite(World world, StructureInfo info, int rx, int rz) {
+        // Make sure the building, the ring around it and its entrance are loaded for the
+        // checks below. These chunks already exist, so this is a plain load.
+        for (int chunkX = (info.x - rx - 6) >> 4; chunkX <= (info.x + rx + 6) >> 4; chunkX++) {
+            for (int chunkZ = (info.z - rz - 6) >> 4; chunkZ <= (info.z + rz + 6) >> 4; chunkZ++) {
                 world.getChunkAt(chunkX, chunkZ);
             }
         }
 
         int ground = findGroundY(world, info.x, info.z, rx, rz);
         if (info.y != ground) {
-            plugin.getLogger().warning("[Structures] " + id + " stands at Y=" + info.y + " but the ground there is at Y="
-                + ground + (info.y > ground ? " — it is floating." : " — it is sunk into the ground.")
-                + " Run /structure rebuild " + id + " to rebuild it on the ground.");
+            plugin.getLogger().warning("[Structures] " + info.id + " stands at Y=" + info.y
+                + " but the ground there is at Y=" + ground
+                + (info.y > ground ? " — it is floating." : " — it is sunk into the ground.")
+                + " Run /structure rebuild " + info.id + " to rebuild it on the ground.");
         } else if (info.layoutVersion < LAYOUT_VERSION) {
-            plugin.getLogger().warning("[Structures] " + id + " was built with an older layout that councillors"
-                + " cannot always walk into. Run /structure rebuild " + id + " to update it"
+            plugin.getLogger().warning("[Structures] " + info.id + " still has the previous design. It keeps"
+                + " working, but run /structure rebuild " + info.id + " (or /structure rebuild-all) to get the"
+                + " new building, its extra routine spots and the path to it"
                 + " (anything players stored inside will be lost).");
         }
-        return info;
-    }
-
-    private void registerSpot(LocationRegistry registry, World world, StructureInfo info, String name,
-                              int dx, int dy, int dz) {
-        Location wanted = new Location(world, info.x + dx + 0.5, info.y + dy, info.z + dz + 0.5);
-        registry.register(name, RoutineManager.snapToStandable(wanted));
     }
 
     /**
-     * Checks that a councillor can walk from a structure's entrance to its interior spots and
+     * Checks that a councillor can walk from a structure's entrance to its other spots and
      * logs the ones that cannot be reached (they are still used: the councillor is placed
      * there directly instead of walking in).
      */
     private void verifyReachable(LocationRegistry registry, World world, StructureInfo info,
-                                 String entranceName, String... spotNames) {
+                                 String entranceName, List<String> spotNames) {
         Location entrance = registry.getLocation(entranceName);
         if (entrance == null) return;
         WorldWalkGrid grid = new WorldWalkGrid(world);
@@ -388,12 +439,12 @@ public class StructureManager {
             Location spot = registry.getLocation(spotName);
             PathNode goal = spot == null ? null : grid.nearestStandable(spot.getBlockX(),
                 (int) Math.floor(spot.getY() + 0.01), spot.getBlockZ(), 2, 3);
-            if (start == null || goal == null || !Pathfinder.find(grid, start, goal, 6000).reachedGoal()) {
+            if (start == null || goal == null || !Pathfinder.find(grid, start, goal, 8000).reachedGoal()) {
                 unreachable.add(spotName);
             }
         }
         if (unreachable.isEmpty()) {
-            plugin.getLogger().info("[Structures] " + info.id + ": all " + spotNames.length
+            plugin.getLogger().info("[Structures] " + info.id + ": all " + spotNames.size()
                 + " routine spots can be reached on foot from " + entranceName + ".");
         } else {
             plugin.getLogger().warning("[Structures] " + info.id + ": councillors cannot walk from " + entranceName
@@ -402,655 +453,262 @@ public class StructureManager {
         }
     }
 
-    // ─── Sign helpers ─────────────────────────────────────────────────────────
+    // ─── Paths ────────────────────────────────────────────────────────────────
 
     /**
-     * Place a wall sign (OAK_WALL_SIGN) on the face of a block, attach it, and set its text lines.
-     * The sign is placed at (x, y, z) facing the given direction (the face it's attached to is opposite).
-     * Lines beyond the available 4 are silently ignored.
+     * Lays the path from the world spawn to every building that does not have one yet, and
+     * puts up the signpost at the spawn. Does nothing if {@code structures.paths} is off.
+     * Buildings that still have a previous layout are skipped until they are rebuilt.
      */
-    private void placeWallSign(World world, int x, int y, int z, BlockFace facing, String... lines) {
-        Block block = world.getBlockAt(x, y, z);
-        block.setType(Material.OAK_WALL_SIGN, false);
+    private void layMissingPaths(World world) {
+        if (!plugin.getConfig().getBoolean("structures.paths", true)) return;
 
-        // Set the facing on the block data
-        org.bukkit.block.data.type.WallSign signData =
-            (org.bukkit.block.data.type.WallSign) block.getBlockData();
-        signData.setFacing(facing);
-        block.setBlockData(signData, false);
-
-        // Set text lines via the Sign tile entity
-        if (block.getState() instanceof Sign sign) {
-            SignSide front = sign.getSide(Side.FRONT);
-            for (int i = 0; i < Math.min(lines.length, 4); i++) {
-                front.line(i, Component.text(lines[i])
-                    .color(NamedTextColor.DARK_GREEN)
-                    .decoration(TextDecoration.BOLD, true));
-            }
-            sign.update(true, false);
-        }
-    }
-
-    /**
-     * Place a standing sign post (OAK_SIGN) at (x,y,z) facing the given direction.
-     */
-    private void placeStandingSign(World world, int x, int y, int z, BlockFace facing, String... lines) {
-        Block block = world.getBlockAt(x, y, z);
-        block.setType(Material.OAK_SIGN, false);
-
-        org.bukkit.block.data.type.Sign signData =
-            (org.bukkit.block.data.type.Sign) block.getBlockData();
-        // OAK_SIGN rotation is set via WoodType sign — use yaw-based approach
-        // Map BlockFace to 16-step rotation: S=0, W=4, N=8, E=12
-        float yaw = switch (facing) {
-            case NORTH -> 180f;
-            case EAST  -> 270f;
-            case SOUTH -> 0f;
-            case WEST  -> 90f;
-            default    -> 0f;
-        };
-        signData.setRotation(facing);
-        block.setBlockData(signData, false);
-
-        if (block.getState() instanceof Sign sign) {
-            SignSide front = sign.getSide(Side.FRONT);
-            for (int i = 0; i < Math.min(lines.length, 4); i++) {
-                front.line(i, Component.text(lines[i])
-                    .color(NamedTextColor.DARK_GREEN)
-                    .decoration(TextDecoration.BOLD, true));
-            }
-            sign.update(true, false);
-        }
-    }
-
-    // ─── Block direction helpers ──────────────────────────────────────────────
-
-    /** Set a stair block with proper facing and half. */
-    private void placeStairs(World world, int x, int y, int z, Material mat,
-                              BlockFace facing, Stairs.Half half) {
-        Block block = world.getBlockAt(x, y, z);
-        block.setType(mat, false);
-        if (block.getBlockData() instanceof Stairs stairs) {
-            stairs.setFacing(facing);
-            stairs.setHalf(half);
-            block.setBlockData(stairs, false);
-        }
-    }
-
-    /** Set a door block with proper facing and hinge. Places both lower and upper halves. */
-    private void placeDoor(World world, int x, int y, int z, Material mat,
-                            BlockFace facing, Door.Hinge hinge) {
-        Block lower = world.getBlockAt(x, y, z);
-        Block upper = world.getBlockAt(x, y + 1, z);
-        lower.setType(mat, false);
-        upper.setType(mat, false);
-        if (lower.getBlockData() instanceof Door doorData) {
-            doorData.setFacing(facing);
-            doorData.setHinge(hinge);
-            doorData.setHalf(Bisected.Half.BOTTOM);
-            lower.setBlockData(doorData, false);
-        }
-        if (upper.getBlockData() instanceof Door doorData) {
-            doorData.setFacing(facing);
-            doorData.setHinge(hinge);
-            doorData.setHalf(Bisected.Half.TOP);
-            upper.setBlockData(doorData, false);
-        }
-    }
-
-    /** Set a log/wood block with proper axis. */
-    private void placeLog(World world, int x, int y, int z, Material mat, Axis axis) {
-        Block block = world.getBlockAt(x, y, z);
-        block.setType(mat, false);
-        if (block.getBlockData() instanceof Orientable log) {
-            log.setAxis(axis);
-            block.setBlockData(log, false);
-        }
-    }
-
-    /** Set a trapdoor with proper facing and half. */
-    private void placeTrapdoor(World world, int x, int y, int z, Material mat,
-                                BlockFace facing, Bisected.Half half, boolean open) {
-        Block block = world.getBlockAt(x, y, z);
-        block.setType(mat, false);
-        if (block.getBlockData() instanceof TrapDoor td) {
-            td.setFacing(facing);
-            td.setHalf(half);
-            td.setOpen(open);
-            block.setBlockData(td, false);
-        }
-    }
-
-    // ─── Structure: Council Chamber ───────────────────────────────────────────
-
-    private void buildCouncilChamber(World world, int sx, int sz) {
-        if (structures.containsKey("council_chamber") && structures.get("council_chamber").built) return;
-
-        int cx = sx + offset("council-chamber", "x", 5);
-        int cz = sz + offset("council-chamber", "z", 90);
-        int cy = findGroundY(world, cx, cz, 9, 9);
-        prepareSite(world, "council_chamber", cx, cy, cz, 9, 9, 14);
-
-        plugin.getLogger().info("[Structures] Building Council Chamber at " + cx + ", " + cy + ", " + cz);
-
-        // 19 wide × 11 tall × 19 deep grand council hall.
-        // The floor replaces the ground block, so walking in from outside is level.
-        fillBlocks(world, cx - 9, cy, cz - 9, cx + 9, cy, cz + 9, Material.MOSSY_COBBLESTONE);
-        fillBlocks(world, cx - 8, cy, cz - 8, cx + 8, cy, cz + 8, Material.POLISHED_ANDESITE);
-
-        // Outer walls (mossy cobblestone)
-        buildWalls(world, cx - 9, cy + 1, cz - 9, cx + 9, cy + 9, cz + 9, Material.MOSSY_COBBLESTONE);
-
-        // Ceiling (oak planks)
-        fillBlocks(world, cx - 9, cy + 10, cz - 9, cx + 9, cy + 10, cz + 9, Material.OAK_PLANKS);
-
-        // Clear interior
-        fillBlocks(world, cx - 8, cy + 1, cz - 8, cx + 8, cy + 9, cz + 8, Material.AIR);
-
-        // Oak log pillars at corners and intervals — vertical axis (Y)
-        int[] pillarX = {cx - 7, cx - 3, cx + 3, cx + 7};
-        int[] pillarZ = {cz - 7, cz - 3, cz + 3, cz + 7};
-        for (int px : pillarX) {
-            for (int pz : pillarZ) {
-                for (int py = cy + 1; py <= cy + 9; py++) {
-                    placeLog(world, px, py, pz, Material.OAK_LOG, Axis.Y);
-                }
+        boolean changed = false;
+        for (StructureBlueprint blueprint : StructureBlueprints.all()) {
+            StructureInfo info = structures.get(blueprint.id());
+            if (!isCurrent(info) || info.pathBuilt) continue;
+            try {
+                layPath(world, info, blueprint);
+                info.pathBuilt = true;
+                changed = true;
+            } catch (RuntimeException e) {
+                plugin.getLogger().warning("[Structures] Could not lay the path to " + info.id + ": " + e);
             }
         }
-
-        // Green stained glass windows on all 4 walls
-        setGlassWindows(world, cx - 6, cy + 3, cz - 9, cx + 6, cy + 7, cz - 9, Material.GREEN_STAINED_GLASS_PANE);
-        setGlassWindows(world, cx - 6, cy + 3, cz + 9, cx + 6, cy + 7, cz + 9, Material.GREEN_STAINED_GLASS_PANE);
-        setGlassWindows(world, cx + 9, cy + 3, cz - 6, cx + 9, cy + 7, cz + 6, Material.GREEN_STAINED_GLASS_PANE);
-        setGlassWindows(world, cx - 9, cy + 3, cz - 6, cx - 9, cy + 7, cz + 6, Material.GREEN_STAINED_GLASS_PANE);
-
-        // Emerald block accents above door arches
-        world.getBlockAt(cx, cy + 9, cz - 9).setType(Material.EMERALD_BLOCK);
-        world.getBlockAt(cx, cy + 9, cz + 9).setType(Material.EMERALD_BLOCK);
-        world.getBlockAt(cx + 9, cy + 9, cz).setType(Material.EMERALD_BLOCK);
-        world.getBlockAt(cx - 9, cy + 9, cz).setType(Material.EMERALD_BLOCK);
-
-        // North and south entrances: open doorways three blocks high, with a plank lintel
-        // above (it also gives the entrance signs something solid to hang on).
-        for (int doorZ : new int[]{cz - 9, cz + 9}) {
-            for (int dx = -1; dx <= 1; dx++) {
-                for (int dy = 1; dy <= 3; dy++) {
-                    world.getBlockAt(cx + dx, cy + dy, doorZ).setType(Material.AIR, false);
-                }
-                world.getBlockAt(cx + dx, cy + 4, doorZ).setType(Material.OAK_PLANKS, false);
+        if (changed) {
+            try {
+                placeSignpost(world);
+            } catch (RuntimeException e) {
+                plugin.getLogger().warning("[Structures] Could not put up the spawn signpost: " + e);
             }
+            saveData();
         }
-
-        // Voting podium (centre): one block high so the presiding councillor can step up
-        fillBlocks(world, cx - 2, cy + 1, cz - 2, cx + 2, cy + 1, cz + 2, Material.QUARTZ_BLOCK);
-        world.getBlockAt(cx, cy + 2, cz).setType(Material.LECTERN);
-
-        // Lantern accents on the podium corners
-        for (int[] pos : new int[][]{{cx - 2, cz - 2}, {cx + 2, cz - 2}, {cx - 2, cz + 2}, {cx + 2, cz + 2}}) {
-            world.getBlockAt(pos[0], cy + 2, pos[1]).setType(Material.SEA_LANTERN);
-        }
-
-        // Seating (oak stairs in rows around podium) — properly oriented
-        buildSeatingRows(world, cx, cy + 1, cz);
-
-        // Corner lanterns for ambiance
-        for (int[] corner : new int[][]{{cx - 8, cz - 8}, {cx + 8, cz - 8}, {cx - 8, cz + 8}, {cx + 8, cz + 8}}) {
-            world.getBlockAt(corner[0], cy + 10, corner[1]).setType(Material.GLOWSTONE);
-            world.getBlockAt(corner[0], cy + 9, corner[1]).setType(Material.OAK_FENCE);
-        }
-
-        // Roof decoration - green terracotta pattern
-        fillBlocks(world, cx - 4, cy + 11, cz - 4, cx + 4, cy + 11, cz + 4, Material.GREEN_TERRACOTTA);
-        world.getBlockAt(cx, cy + 12, cz).setType(Material.EMERALD_BLOCK);
-
-        // ── Entrance signs on the outside of both lintels, facing away from the hall ──
-        placeWallSign(world, cx, cy + 4, cz - 10, BlockFace.NORTH, "COUNCIL", "CHAMBER");
-        placeWallSign(world, cx, cy + 4, cz + 10, BlockFace.SOUTH, "COUNCIL", "CHAMBER");
-
-        StructureInfo info = new StructureInfo("council_chamber", "§2Council Chamber",
-            cx, cy, cz, "Seat of Green Party governance. 94 agenda items pending.");
-        info.assignedNpcs.addAll(Arrays.asList("Councillor Wheatgrass", "Policy Officer Sedge"));
-        info.layoutVersion = LAYOUT_VERSION;
-        info.built = true;
-        structures.put("council_chamber", info);
-
-        plugin.getLogger().info("[Structures] Council Chamber built. The council is pleased. (They have already filed a planning dispute.)");
     }
 
     /**
-     * Builds three tiers of seating in a U-shape around the podium, rising away from it, with
-     * an aisle in line with the north door. {@code baseY} is the level of the lowest tier.
+     * Lays a three-wide path from the world spawn to a building's entrance: one straight leg,
+     * a corner and a second leg that arrives square on to the door, with a lamp post every
+     * few blocks.
      */
-    private void buildSeatingRows(World world, int cx, int baseY, int cz) {
-        for (int row = 0; row < 3; row++) {
-            int offset = 4 + row;
-            int y = baseY + row;
-            // North rows — stairs face SOUTH (toward podium); the aisle stays clear on every tier
-            for (int x = cx - 6; x <= cx + 6; x++) {
-                if (Math.abs(x - cx) > 2) {
-                    placeSeat(world, x, baseY, y, cz - offset, BlockFace.SOUTH);
-                }
-            }
-            // East rows — stairs face WEST (toward podium)
-            for (int z = cz - 6; z <= cz + 6; z++) {
-                if (Math.abs(z - cz) > 2 || row > 0) {
-                    placeSeat(world, cx + offset, baseY, y, z, BlockFace.WEST);
-                }
-            }
-            // West rows — stairs face EAST (toward podium)
-            for (int z = cz - 6; z <= cz + 6; z++) {
-                if (Math.abs(z - cz) > 2 || row > 0) {
-                    placeSeat(world, cx - offset, baseY, y, z, BlockFace.EAST);
-                }
-            }
-        }
-    }
+    private void layPath(World world, StructureInfo info, StructureBlueprint blueprint) {
+        Spot entrance = blueprint.spot(blueprint.entranceSpot());
+        if (entrance == null) return;
+        Location spawn = world.getSpawnLocation();
+        int sx = spawn.getBlockX();
+        int sz = spawn.getBlockZ();
+        int ex = info.x + entrance.dx();
+        int ez = info.z + entrance.dz();
 
-    /** Places one seat with planks underneath, so raised tiers do not hang in the air. */
-    private void placeSeat(World world, int x, int baseY, int y, int z, BlockFace facing) {
-        for (int supportY = baseY; supportY < y; supportY++) {
-            world.getBlockAt(x, supportY, z).setType(Material.OAK_PLANKS, false);
-        }
-        placeStairs(world, x, y, z, Material.OAK_STAIRS, facing, Stairs.Half.BOTTOM);
-    }
+        // The last leg runs along the axis the door faces, so the path meets it head on.
+        boolean lastLegAlongZ = Math.abs(entrance.dz()) >= Math.abs(entrance.dx());
+        int cornerX = lastLegAlongZ ? ex : sx;
+        int cornerZ = lastLegAlongZ ? sz : ez;
 
-    // ─── Structure: Compost Processing Plant ─────────────────────────────────
-
-    private void buildCompostPlant(World world, int sx, int sz) {
-        if (structures.containsKey("compost_plant") && structures.get("compost_plant").built) return;
-
-        int cx = sx + offset("compost-plant", "x", 90);
-        int cz = sz + offset("compost-plant", "z", 10);
-        int cy = findGroundY(world, cx, cz, 8, 6);
-        prepareSite(world, "compost_plant", cx, cy, cz, 8, 6, 17);
-
-        plugin.getLogger().info("[Structures] Building Compost Processing Plant at " + cx + ", " + cy + ", " + cz);
-
-        // Main building: 17 wide × 10 tall × 13 deep (industrial)
-        // Floor: smooth stone replacing the ground block, level with the outside
-        fillBlocks(world, cx - 8, cy, cz - 6, cx + 8, cy, cz + 6, Material.SMOOTH_STONE);
-
-        // Walls: stone bricks
-        buildWalls(world, cx - 8, cy + 1, cz - 6, cx + 8, cy + 9, cz + 6, Material.STONE_BRICKS);
-
-        // Ceiling: iron trapdoors (industrial grating look) — open flat, facing NORTH
-        for (int x = cx - 7; x <= cx + 7; x++) {
-            for (int z = cz - 5; z <= cz + 5; z++) {
-                placeTrapdoor(world, x, cy + 9, z, Material.IRON_TRAPDOOR,
-                    BlockFace.NORTH, Bisected.Half.TOP, false);
-            }
-        }
-
-        // Clear interior
-        fillBlocks(world, cx - 7, cy + 1, cz - 5, cx + 7, cy + 8, cz + 5, Material.AIR);
-
-        // Iron bar windows (industrial)
-        for (int x = cx - 6; x <= cx + 6; x += 3) {
-            for (int y = cy + 3; y <= cy + 7; y++) {
-                world.getBlockAt(x, y, cz - 6).setType(Material.IRON_BARS);
-                world.getBlockAt(x, y, cz + 6).setType(Material.IRON_BARS);
-            }
-        }
-        for (int z = cz - 5; z <= cz + 5; z += 3) {
-            for (int y = cy + 3; y <= cy + 7; y++) {
-                world.getBlockAt(cx - 8, y, z).setType(Material.IRON_BARS);
-                world.getBlockAt(cx + 8, y, z).setType(Material.IRON_BARS);
-            }
-        }
-
-        // Entrance doors (north wall, facing SOUTH so they open inward)
+        int step = 0;
+        step = layLeg(world, sx, sz, cornerX, cornerZ, step);
         for (int dx = -1; dx <= 1; dx++) {
-            world.getBlockAt(cx + dx, cy + 1, cz - 6).setType(Material.AIR);
-            world.getBlockAt(cx + dx, cy + 2, cz - 6).setType(Material.AIR);
-        }
-
-        // Compost processing rows (3 rows of composters with hoppers beneath)
-        for (int row = 0; row < 3; row++) {
-            int rowZ = cz - 4 + (row * 3);
-            for (int x = cx - 6; x <= cx + 6; x += 2) {
-                world.getBlockAt(x, cy + 1, rowZ).setType(Material.COMPOSTER);
-                world.getBlockAt(x, cy + 2, rowZ).setType(Material.HOPPER);
-                world.getBlockAt(x, cy + 3, rowZ).setType(Material.BARREL);
+            for (int dz = -1; dz <= 1; dz++) {
+                layColumn(world, cornerX + dx, cornerZ + dz, dx != 0 || dz != 0, sx, sz);
             }
         }
-
-        // Central processing area: cauldrons and furnaces
-        for (int x = cx - 2; x <= cx + 2; x++) {
-            world.getBlockAt(x, cy + 1, cz).setType(Material.CAULDRON);
-        }
-        world.getBlockAt(cx - 4, cy + 1, cz).setType(Material.BLAST_FURNACE);
-        world.getBlockAt(cx + 4, cy + 1, cz).setType(Material.BLAST_FURNACE);
-
-        // Overhead pipe system (iron bars + chains)
-        for (int x = cx - 6; x <= cx + 6; x++) {
-            world.getBlockAt(x, cy + 8, cz - 3).setType(Material.IRON_BARS);
-            world.getBlockAt(x, cy + 8, cz + 3).setType(Material.IRON_BARS);
-        }
-        for (int z = cz - 5; z <= cz + 5; z++) {
-            world.getBlockAt(cx, cy + 8, z).setType(Material.CHAIN);
-        }
-
-        // Glowstone lighting
-        for (int[] pos : new int[][]{{cx - 5, cz - 4}, {cx + 5, cz - 4}, {cx - 5, cz + 4}, {cx + 5, cz + 4}, {cx, cz}}) {
-            world.getBlockAt(pos[0], cy + 8, pos[1]).setType(Material.GLOWSTONE);
-        }
-
-        // Chimney stacks on roof
-        for (int[] chimney : new int[][]{{cx - 6, cz - 5}, {cx + 6, cz - 5}, {cx - 6, cz + 5}, {cx + 6, cz + 5}}) {
-            for (int y = cy + 9; y <= cy + 14; y++) {
-                world.getBlockAt(chimney[0], y, chimney[1]).setType(Material.COBBLESTONE_WALL);
-            }
-            world.getBlockAt(chimney[0], cy + 15, chimney[1]).setType(Material.CAMPFIRE);
-        }
-
-        // ── Entrance sign above the north doorway, on the outside of the wall ──
-        world.getBlockAt(cx, cy + 3, cz - 6).setType(Material.STONE_BRICKS, false);
-        placeWallSign(world, cx, cy + 3, cz - 7, BlockFace.NORTH,
-            "COMPOST", "PROCESSING", "PLANT");
-
-        StructureInfo info = new StructureInfo("compost_plant", "§aCompost Processing Plant",
-            cx, cy, cz, "Industrial-scale composting facility. 17 active composters. The smell is intentional.");
-        info.assignedNpcs.add("Elder Composting Sage Fern");
-        info.layoutVersion = LAYOUT_VERSION;
-        info.built = true;
-        structures.put("compost_plant", info);
-
-        plugin.getLogger().info("[Structures] Compost Processing Plant complete. Industrial efficiency meets sustainable living.");
+        layLeg(world, cornerX, cornerZ, ex, ez, step);
+        plugin.getLogger().info("[Structures] Laid the path from the spawn to " + info.id + ".");
     }
 
-    // ─── Structure: Tree Farm ─────────────────────────────────────────────────
-
-    private void buildTreeFarm(World world, int sx, int sz) {
-        if (structures.containsKey("tree_farm") && structures.get("tree_farm").built) return;
-
-        int cx = sx + offset("tree-farm", "x", -90);
-        int cz = sz + offset("tree-farm", "z", 30);
-        int cy = findGroundY(world, cx, cz, 10, 10);
-        prepareSite(world, "tree_farm", cx, cy, cz, 10, 10, 11);
-
-        plugin.getLogger().info("[Structures] Building Tree Farm at " + cx + ", " + cy + ", " + cz);
-
-        // Large greenhouse: 21 wide × 8 tall × 17 deep
-        // Frame: oak logs (vertical Y axis on corners)
-        buildGreenhouse(world, cx, cy, cz, 10, 8, 10);
-
-        // Interior: grass floor with water channels
-        fillBlocks(world, cx - 9, cy + 1, cz - 9, cx + 9, cy + 1, cz + 9, Material.GRASS_BLOCK);
-
-        // Water channels (4 channels for irrigation)
-        for (int x = cx - 8; x <= cx + 8; x += 4) {
-            fillBlocks(world, x, cy + 1, cz - 8, x, cy + 1, cz + 8, Material.WATER);
-        }
-
-        // Soil beds for saplings (between water channels)
-        for (int bed = 0; bed < 3; bed++) {
-            int bedX = cx - 6 + (bed * 6);
-            fillBlocks(world, bedX - 1, cy + 1, cz - 8, bedX + 1, cy + 1, cz + 8, Material.DIRT);
-            // Saplings planted in beds
-            Material[] saplings = {Material.OAK_SAPLING, Material.BIRCH_SAPLING, Material.SPRUCE_SAPLING,
-                Material.JUNGLE_SAPLING, Material.ACACIA_SAPLING, Material.CHERRY_SAPLING};
-            int saplingIndex = bed * 2;
-            for (int z = cz - 7; z <= cz + 7; z += 3) {
-                world.getBlockAt(bedX, cy + 2, z).setType(saplings[saplingIndex % saplings.length]);
-                world.getBlockAt(bedX, cy + 2, z + 1).setType(saplings[(saplingIndex + 1) % saplings.length]);
+    /** Lays one straight leg of a path and returns the running step count (for lamp spacing). */
+    private int layLeg(World world, int x1, int z1, int x2, int z2, int step) {
+        Location spawn = world.getSpawnLocation();
+        int sx = spawn.getBlockX();
+        int sz = spawn.getBlockZ();
+        boolean alongX = z1 == z2;
+        int length = Math.abs(alongX ? x2 - x1 : z2 - z1);
+        int dirX = Integer.signum(x2 - x1);
+        int dirZ = Integer.signum(z2 - z1);
+        for (int i = 0; i <= length; i++, step++) {
+            int x = x1 + dirX * i;
+            int z = z1 + dirZ * i;
+            for (int w = -1; w <= 1; w++) {
+                layColumn(world, alongX ? x : x + w, alongX ? z + w : z, w != 0, sx, sz);
+            }
+            if (step % LAMP_SPACING == LAMP_SPACING / 2) {
+                int side = (step / LAMP_SPACING) % 2 == 0 ? 2 : -2;
+                placeLampPost(world, alongX ? x : x + side, alongX ? z + side : z, sx, sz);
             }
         }
-
-        // Multi-level platforms (oak slabs at y+3, y+5)
-        for (int level = 0; level < 2; level++) {
-            int py = cy + 3 + (level * 2);
-            // Side platforms
-            fillBlocks(world, cx - 9, py, cz - 4, cx - 7, py, cz + 4, Material.OAK_SLAB);
-            fillBlocks(world, cx + 7, py, cz - 4, cx + 9, py, cz + 4, Material.OAK_SLAB);
-            // Ladders to platforms (facing EAST on west side, WEST on east side)
-            for (int y = cy + 2; y <= py; y++) {
-                Block ladderW = world.getBlockAt(cx - 7, y, cz);
-                ladderW.setType(Material.LADDER, false);
-                if (ladderW.getBlockData() instanceof org.bukkit.block.data.type.Ladder ladder) {
-                    ladder.setFacing(BlockFace.EAST);
-                    ladderW.setBlockData(ladder, false);
-                }
-                Block ladderE = world.getBlockAt(cx + 7, y, cz);
-                ladderE.setType(Material.LADDER, false);
-                if (ladderE.getBlockData() instanceof org.bukkit.block.data.type.Ladder ladder) {
-                    ladder.setFacing(BlockFace.WEST);
-                    ladderE.setBlockData(ladder, false);
-                }
-            }
-        }
-
-        // Watering stations (cauldrons with water)
-        for (int z = cz - 6; z <= cz + 6; z += 6) {
-            world.getBlockAt(cx - 9, cy + 2, z).setType(Material.WATER_CAULDRON);
-            world.getBlockAt(cx + 9, cy + 2, z).setType(Material.WATER_CAULDRON);
-        }
-
-        // Glow lighting via sea lanterns on ceiling
-        for (int x = cx - 6; x <= cx + 6; x += 4) {
-            for (int z = cz - 6; z <= cz + 6; z += 4) {
-                world.getBlockAt(x, cy + 8, z).setType(Material.SEA_LANTERN);
-            }
-        }
-
-        // Entrance (south side — cz - 10)
-        for (int dx = -1; dx <= 1; dx++) {
-            world.getBlockAt(cx + dx, cy + 2, cz - 10).setType(Material.AIR);
-            world.getBlockAt(cx + dx, cy + 3, cz - 10).setType(Material.AIR);
-        }
-
-        // Composter stations in the corners, clear of the walkways along the end walls
-        world.getBlockAt(cx - 9, cy + 2, cz - 9).setType(Material.COMPOSTER);
-        world.getBlockAt(cx + 9, cy + 2, cz - 9).setType(Material.COMPOSTER);
-        world.getBlockAt(cx - 9, cy + 2, cz + 9).setType(Material.COMPOSTER);
-        world.getBlockAt(cx + 9, cy + 2, cz + 9).setType(Material.COMPOSTER);
-
-        // ── Entrance sign on the outside of the glass above the doorway ────
-        placeWallSign(world, cx, cy + 4, cz - 11, BlockFace.NORTH,
-            "TREE FARM");
-
-        StructureInfo info = new StructureInfo("tree_farm", "§2Tree Farm",
-            cx, cy, cz, "Active reforestation greenhouse. 6 sapling varieties. 847 trees planned.");
-        info.assignedNpcs.addAll(Arrays.asList("Protest Coordinator Meadow", "Recycling Evangelist Bramble"));
-        info.layoutVersion = LAYOUT_VERSION;
-        info.built = true;
-        structures.put("tree_farm", info);
-
-        plugin.getLogger().info("[Structures] Tree Farm built. The saplings are already filing motions to grow faster.");
+        return step;
     }
 
-    private void buildGreenhouse(World world, int cx, int cy, int cz, int rx, int ry, int rz) {
-        // Glass walls
-        fillBlocks(world, cx - rx, cy + 1, cz - rz, cx + rx, cy + ry, cz - rz, Material.GLASS);
-        fillBlocks(world, cx - rx, cy + 1, cz + rz, cx + rx, cy + ry, cz + rz, Material.GLASS);
-        fillBlocks(world, cx - rx, cy + 1, cz - rz, cx - rx, cy + ry, cz + rz, Material.GLASS);
-        fillBlocks(world, cx + rx, cy + 1, cz - rz, cx + rx, cy + ry, cz + rz, Material.GLASS);
-        // Oak log frame corners — Y axis (vertical)
-        for (int y = cy + 1; y <= cy + ry; y++) {
-            placeLog(world, cx - rx, y, cz - rz, Material.OAK_LOG, Axis.Y);
-            placeLog(world, cx + rx, y, cz - rz, Material.OAK_LOG, Axis.Y);
-            placeLog(world, cx - rx, y, cz + rz, Material.OAK_LOG, Axis.Y);
-            placeLog(world, cx + rx, y, cz + rz, Material.OAK_LOG, Axis.Y);
+    /** Whether a column lies inside the footprint of any built structure. */
+    private boolean insideAnyFootprint(int x, int z) {
+        for (StructureBlueprint blueprint : StructureBlueprints.all()) {
+            StructureInfo info = structures.get(blueprint.id());
+            if (info == null || !info.built) continue;
+            int rx = blueprint.radiusX();
+            int rz = blueprint.radiusZ();
+            LegacyLayout legacy = isCurrent(info) ? null : StructureBlueprints.legacyLayout(blueprint.id());
+            if (legacy != null) {
+                rx = legacy.radiusX() + 1;
+                rz = legacy.radiusZ() + 1;
+            }
+            if (Math.abs(x - info.x) <= rx && Math.abs(z - info.z) <= rz) {
+                return true;
+            }
         }
-        // Glass ceiling
-        fillBlocks(world, cx - rx, cy + ry + 1, cz - rz, cx + rx, cy + ry + 1, cz + rz, Material.GLASS);
-        // Base frame — X-axis logs along north/south edges, Z-axis logs along east/west edges
-        for (int x = cx - rx; x <= cx + rx; x++) {
-            placeLog(world, x, cy + 1, cz - rz, Material.OAK_LOG, Axis.X);
-            placeLog(world, x, cy + 1, cz + rz, Material.OAK_LOG, Axis.X);
+        return false;
+    }
+
+    /**
+     * Returns the ground Y of a column if it is free for path work: terrain, with nothing but
+     * air or loose vegetation in the {@code clearance} blocks above it. Otherwise returns
+     * {@code Integer.MIN_VALUE} (a tree trunk, a building, the spawn platform, water).
+     */
+    private int freeGroundY(World world, int x, int z, int clearance, int sx, int sz) {
+        if (Math.max(Math.abs(x - sx), Math.abs(z - sz)) < PATH_SPAWN_CLEARANCE) return Integer.MIN_VALUE;
+        if (insideAnyFootprint(x, z)) return Integer.MIN_VALUE;
+        int y = terrainY(world, x, z);
+        if (y == Integer.MIN_VALUE || y + clearance >= world.getMaxHeight()) return Integer.MIN_VALUE;
+        for (int dy = 1; dy <= clearance; dy++) {
+            Material above = world.getBlockAt(x, y + dy, z).getType();
+            if (!above.isAir() && !StructurePlacement.isClearableVegetation(above)) {
+                return Integer.MIN_VALUE;
+            }
         }
-        for (int z = cz - rz; z <= cz + rz; z++) {
-            placeLog(world, cx - rx, cy + 1, z, Material.OAK_LOG, Axis.Z);
-            placeLog(world, cx + rx, cy + 1, z, Material.OAK_LOG, Axis.Z);
+        return y;
+    }
+
+    /** Turns one column into path: clears loose vegetation and resurfaces the ground block. */
+    private void layColumn(World world, int x, int z, boolean edge, int sx, int sz) {
+        int y = freeGroundY(world, x, z, 3, sx, sz);
+        if (y == Integer.MIN_VALUE) return;
+        for (int dy = 3; dy >= 1; dy--) {
+            world.getBlockAt(x, y + dy, z).setType(Material.AIR, false);
+        }
+        world.getBlockAt(x, y, z).setType(StructurePlacement.pathMaterial(x, z, edge), false);
+    }
+
+    /** Puts up a lamp post beside a path, if the column is free and not part of a path. */
+    private void placeLampPost(World world, int x, int z, int sx, int sz) {
+        int y = freeGroundY(world, x, z, 4, sx, sz);
+        if (y == Integer.MIN_VALUE || PATH_SURFACES.contains(world.getBlockAt(x, y, z).getType())) return;
+        WorldBlockCanvas canvas = new WorldBlockCanvas(world, x, y, z);
+        canvas.set(0, 1, 0, Material.COBBLESTONE_WALL);
+        canvas.set(0, 2, 0, Material.OAK_FENCE);
+        canvas.set(0, 3, 0, Material.OAK_FENCE);
+        canvas.set(0, 4, 0, Material.LANTERN);
+        canvas.finish();
+    }
+
+    /**
+     * Puts up (or refreshes) the signpost beside the world spawn. Each sign is read while
+     * facing its building and gives the distance.
+     */
+    private void placeSignpost(World world) {
+        Location spawn = world.getSpawnLocation();
+        int sx = spawn.getBlockX();
+        int sz = spawn.getBlockZ();
+        int px = sx + 3;
+        int pz = sz + 3;
+        int y = terrainY(world, px, pz);
+        if (y == Integer.MIN_VALUE || insideAnyFootprint(px, pz)) return;
+        // Only on free ground, or on top of the signpost that is already there.
+        for (int dy = 1; dy <= 3; dy++) {
+            Material above = world.getBlockAt(px, y + dy, pz).getType();
+            if (!above.isAir() && !StructurePlacement.isClearableVegetation(above)
+                    && above != Material.STRIPPED_OAK_LOG) {
+                return;
+            }
+        }
+
+        WorldBlockCanvas canvas = new WorldBlockCanvas(world, px, y, pz);
+        for (int dy = 1; dy <= 3; dy++) {
+            canvas.set(0, dy, 0, Material.STRIPPED_OAK_LOG);
+        }
+        Map<BlockFace, Integer> used = new java.util.EnumMap<>(BlockFace.class);
+        for (StructureBlueprint blueprint : StructureBlueprints.all()) {
+            StructureInfo info = structures.get(blueprint.id());
+            if (!isCurrent(info)) continue;
+            int dx = info.x - sx;
+            int dz = info.z - sz;
+            BlockFace towards = Math.abs(dx) > Math.abs(dz)
+                ? (dx > 0 ? BlockFace.EAST : BlockFace.WEST)
+                : (dz > 0 ? BlockFace.SOUTH : BlockFace.NORTH);
+            // The sign hangs on the side away from the building, so its reader faces the building.
+            BlockFace face = towards.getOppositeFace();
+            int level = used.merge(face, 1, Integer::sum);
+            if (level > 2) continue;
+            int distance = (int) Math.round(Math.sqrt((double) dx * dx + (double) dz * dz));
+            String[] name = blueprint.displayName().replaceAll("§.", "").split(" ", 2);
+            canvas.sign(face.getModX(), 4 - level, face.getModZ(), face,
+                name[0], name.length > 1 ? name[1] : "", distance + " blocks", "straight ahead");
+        }
+        canvas.finish();
+    }
+
+    // ─── Ambience ─────────────────────────────────────────────────────────────
+
+    /**
+     * Starts the ambient effects around the buildings (specks over the composters, falling
+     * blossom in the tree farm, the odd sound), shown only while a player is near. Does
+     * nothing if {@code structures.ambience} is off or the effects are already running.
+     */
+    public void startAmbience() {
+        if (ambienceTask != null || !plugin.getConfig().getBoolean("structures.ambience", true)) return;
+        ambienceTask = Bukkit.getScheduler().runTaskTimer(plugin, this::tickAmbience, 100L, 40L);
+    }
+
+    /** Stops the ambient effects. Safe to call when they are not running. */
+    public void stopAmbience() {
+        if (ambienceTask != null) {
+            ambienceTask.cancel();
+            ambienceTask = null;
         }
     }
 
-    // ─── Structure: Recycling Centre ─────────────────────────────────────────
+    private void tickAmbience() {
+        World world = plugin.getDimensionManager().getVerdantWorld();
+        if (world == null) return;
+        List<Player> players = world.getPlayers();
+        if (players.isEmpty()) return;
 
-    private void buildRecyclingCentre(World world, int sx, int sz) {
-        if (structures.containsKey("recycling_centre") && structures.get("recycling_centre").built) return;
+        for (StructureBlueprint blueprint : StructureBlueprints.all()) {
+            StructureInfo info = structures.get(blueprint.id());
+            if (!isCurrent(info) || blueprint.emitters().isEmpty()) continue;
+            if (!world.isChunkLoaded(info.x >> 4, info.z >> 4)) continue;
 
-        int cx = sx + offset("recycling-centre", "x", -10);
-        int cz = sz + offset("recycling-centre", "z", -90);
-        int cy = findGroundY(world, cx, cz, 8, 7);
-        prepareSite(world, "recycling_centre", cx, cy, cz, 8, 7, 12);
-
-        plugin.getLogger().info("[Structures] Building Recycling Centre at " + cx + ", " + cy + ", " + cz);
-
-        // Sorting facility: 17 wide × 9 tall × 15 deep
-        // Floor: polished blackstone (clean industrial)
-        fillBlocks(world, cx - 8, cy, cz - 7, cx + 8, cy, cz + 7, Material.POLISHED_BLACKSTONE);
-
-        // Walls: gray concrete + white concrete mix
-        buildWalls(world, cx - 8, cy + 1, cz - 7, cx + 8, cy + 8, cz + 7, Material.GRAY_CONCRETE);
-
-        // White concrete upper band
-        for (int x = cx - 8; x <= cx + 8; x++) {
-            world.getBlockAt(x, cy + 7, cz - 7).setType(Material.WHITE_CONCRETE);
-            world.getBlockAt(x, cy + 8, cz - 7).setType(Material.WHITE_CONCRETE);
-            world.getBlockAt(x, cy + 7, cz + 7).setType(Material.WHITE_CONCRETE);
-            world.getBlockAt(x, cy + 8, cz + 7).setType(Material.WHITE_CONCRETE);
-        }
-        for (int z = cz - 7; z <= cz + 7; z++) {
-            world.getBlockAt(cx - 8, cy + 7, z).setType(Material.WHITE_CONCRETE);
-            world.getBlockAt(cx - 8, cy + 8, z).setType(Material.WHITE_CONCRETE);
-            world.getBlockAt(cx + 8, cy + 7, z).setType(Material.WHITE_CONCRETE);
-            world.getBlockAt(cx + 8, cy + 8, z).setType(Material.WHITE_CONCRETE);
-        }
-
-        // Flat white concrete roof
-        fillBlocks(world, cx - 8, cy + 9, cz - 7, cx + 8, cy + 9, cz + 7, Material.WHITE_CONCRETE);
-
-        // Clear interior
-        fillBlocks(world, cx - 7, cy + 1, cz - 6, cx + 7, cy + 8, cz + 6, Material.AIR);
-
-        // Smooth quartz interior floor
-        fillBlocks(world, cx - 7, cy + 1, cz - 6, cx + 7, cy + 1, cz + 6, Material.SMOOTH_QUARTZ);
-
-        // Window strips
-        for (int x = cx - 6; x <= cx + 6; x += 4) {
-            for (int y = cy + 3; y <= cy + 6; y++) {
-                world.getBlockAt(x, y, cz - 7).setType(Material.CYAN_STAINED_GLASS_PANE);
-                world.getBlockAt(x, y, cz + 7).setType(Material.CYAN_STAINED_GLASS_PANE);
-            }
-        }
-
-        // Entrance (south — cz - 7)
-        for (int dx = -1; dx <= 1; dx++) {
-            world.getBlockAt(cx + dx, cy + 2, cz - 7).setType(Material.AIR);
-            world.getBlockAt(cx + dx, cy + 3, cz - 7).setType(Material.AIR);
-        }
-
-        // SORTING STATIONS — 4 colour-coded zones
-        // Green zone (organic)
-        fillBlocks(world, cx - 6, cy + 2, cz - 5, cx - 2, cy + 2, cz - 5, Material.LIME_CONCRETE);
-        for (int x = cx - 6; x <= cx - 2; x++) {
-            world.getBlockAt(x, cy + 2, cz - 5).setType(Material.LIME_CONCRETE);
-            world.getBlockAt(x, cy + 3, cz - 5).setType(Material.LIME_CONCRETE);
-            world.getBlockAt(x, cy + 2, cz - 4).setType(Material.COMPOSTER);
-        }
-
-        // Yellow zone (glass/recyclable)
-        fillBlocks(world, cx + 2, cy + 2, cz - 5, cx + 6, cy + 2, cz - 5, Material.YELLOW_CONCRETE);
-        for (int x = cx + 2; x <= cx + 6; x++) {
-            world.getBlockAt(x, cy + 3, cz - 5).setType(Material.YELLOW_CONCRETE);
-            world.getBlockAt(x, cy + 2, cz - 4).setType(Material.BARREL);
-        }
-
-        // Blue zone (paper/cardboard)
-        fillBlocks(world, cx - 6, cy + 2, cz + 4, cx - 2, cy + 2, cz + 4, Material.LIGHT_BLUE_CONCRETE);
-        for (int x = cx - 6; x <= cx - 2; x++) {
-            world.getBlockAt(x, cy + 3, cz + 4).setType(Material.LIGHT_BLUE_CONCRETE);
-            world.getBlockAt(x, cy + 2, cz + 5).setType(Material.CHEST);
-        }
-
-        // Red zone (general waste — for chaos players)
-        fillBlocks(world, cx + 2, cy + 2, cz + 4, cx + 6, cy + 2, cz + 4, Material.RED_CONCRETE);
-        for (int x = cx + 2; x <= cx + 6; x++) {
-            world.getBlockAt(x, cy + 3, cz + 4).setType(Material.RED_CONCRETE);
-            world.getBlockAt(x, cy + 2, cz + 5).setType(Material.BARREL);
-        }
-
-        // Central conveyor belt (iron trapdoors in a line) — flat on top
-        for (int z = cz - 5; z <= cz + 5; z++) {
-            placeTrapdoor(world, cx,     cy + 2, z, Material.IRON_TRAPDOOR, BlockFace.NORTH, Bisected.Half.TOP, false);
-            placeTrapdoor(world, cx - 1, cy + 2, z, Material.IRON_TRAPDOOR, BlockFace.NORTH, Bisected.Half.TOP, false);
-            placeTrapdoor(world, cx + 1, cy + 2, z, Material.IRON_TRAPDOOR, BlockFace.NORTH, Bisected.Half.TOP, false);
-        }
-        // Hopper chain under conveyor
-        for (int z = cz - 5; z <= cz + 5; z++) {
-            world.getBlockAt(cx, cy + 1, z).setType(Material.HOPPER);
-        }
-
-        // Overhead lighting (sea lanterns)
-        for (int x = cx - 5; x <= cx + 5; x += 3) {
-            for (int z2 = cz - 5; z2 <= cz + 5; z2 += 3) {
-                world.getBlockAt(x, cy + 8, z2).setType(Material.SEA_LANTERN);
-            }
-        }
-
-        // Recycling bins around the exterior
-        for (int i = -6; i <= 6; i += 3) {
-            if (i != 0) { // keep the approach to the entrance clear
-                world.getBlockAt(cx + i, cy + 1, cz - 8).setType(Material.BARREL);
-            }
-            world.getBlockAt(cx + i, cy + 1, cz + 8).setType(Material.BARREL);
-        }
-
-        // Logo on roof: emerald block pattern
-        world.getBlockAt(cx, cy + 10, cz).setType(Material.EMERALD_BLOCK);
-        world.getBlockAt(cx - 1, cy + 10, cz).setType(Material.EMERALD_BLOCK);
-        world.getBlockAt(cx + 1, cy + 10, cz).setType(Material.EMERALD_BLOCK);
-        world.getBlockAt(cx, cy + 10, cz - 1).setType(Material.EMERALD_BLOCK);
-        world.getBlockAt(cx, cy + 10, cz + 1).setType(Material.EMERALD_BLOCK);
-
-        // ── Entrance sign above the doorway, on the outside of the wall ─────
-        placeWallSign(world, cx, cy + 4, cz - 8, BlockFace.NORTH,
-            "RECYCLING", "CENTRE");
-
-        StructureInfo info = new StructureInfo("recycling_centre", "§bRecycling Centre",
-            cx, cy, cz, "4-zone sorting facility. Organic, recyclable, paper, and general waste. The council is very proud.");
-        info.assignedNpcs.add("Recycling Evangelist Bramble");
-        info.layoutVersion = LAYOUT_VERSION;
-        info.built = true;
-        structures.put("recycling_centre", info);
-
-        plugin.getLogger().info("[Structures] Recycling Centre complete. 4 sorting zones operational. The bins are already overfull.");
-    }
-
-    // ─── Block Helpers ────────────────────────────────────────────────────────
-
-    private void fillBlocks(World world, int x1, int y1, int z1, int x2, int y2, int z2, Material mat) {
-        for (int x = Math.min(x1, x2); x <= Math.max(x1, x2); x++) {
-            for (int y = Math.min(y1, y2); y <= Math.max(y1, y2); y++) {
-                for (int z = Math.min(z1, z2); z <= Math.max(z1, z2); z++) {
-                    world.getBlockAt(x, y, z).setType(mat, false);
+            boolean audience = false;
+            for (Player player : players) {
+                Location at = player.getLocation();
+                double dx = at.getX() - info.x;
+                double dz = at.getZ() - info.z;
+                if (dx * dx + dz * dz <= AMBIENCE_RANGE * AMBIENCE_RANGE) {
+                    audience = true;
+                    break;
                 }
             }
-        }
-    }
+            if (!audience) continue;
 
-    private void buildWalls(World world, int x1, int y1, int z1, int x2, int y2, int z2, Material mat) {
-        for (int y = y1; y <= y2; y++) {
-            for (int x = x1; x <= x2; x++) {
-                world.getBlockAt(x, y, z1).setType(mat, false);
-                world.getBlockAt(x, y, z2).setType(mat, false);
-            }
-            for (int z = z1; z <= z2; z++) {
-                world.getBlockAt(x1, y, z).setType(mat, false);
-                world.getBlockAt(x2, y, z).setType(mat, false);
-            }
-        }
-    }
-
-    private void setGlassWindows(World world, int x1, int y1, int z1, int x2, int y2, int z2, Material mat) {
-        for (int x = x1; x <= x2; x++) {
-            for (int y = y1; y <= y2; y++) {
-                for (int z = z1; z <= z2; z++) {
-                    Block b = world.getBlockAt(x, y, z);
-                    if (b.getType() != Material.AIR) {
-                        b.setType(mat, false);
-                    }
+            for (Emitter emitter : blueprint.emitters()) {
+                int x = info.x + emitter.dx();
+                int z = info.z + emitter.dz();
+                if (!world.isChunkLoaded(x >> 4, z >> 4)) continue; // never load a chunk for an effect
+                double px = x + 0.5;
+                double py = info.y + emitter.dy() + 0.5;
+                double pz = z + 0.5;
+                switch (emitter.kind()) {
+                    case COMPOST -> world.spawnParticle(Particle.COMPOSTER, px, py, pz, 6, 0.4, 0.3, 0.4, 0.0);
+                    case LEAVES -> world.spawnParticle(Particle.CHERRY_LEAVES, px, py, pz, 4, 1.5, 0.3, 1.5, 0.0);
+                    case SPARKLE -> world.spawnParticle(Particle.WAX_ON, px, py, pz, 3, 0.5, 0.5, 0.5, 0.0);
+                    case GROWTH -> world.spawnParticle(Particle.HAPPY_VILLAGER, px, py, pz, 2, 0.8, 0.4, 0.8, 0.0);
                 }
+            }
+
+            Sound[] sounds = AMBIENT_SOUNDS.get(blueprint.id());
+            if (sounds != null && random.nextInt(8) == 0) {
+                Emitter source = blueprint.emitters().get(0);
+                // The first sound is the everyday one; the others are occasional.
+                Sound sound = random.nextInt(5) == 0 ? sounds[random.nextInt(sounds.length)] : sounds[0];
+                world.playSound(new Location(world, info.x + source.dx() + 0.5, info.y + source.dy(),
+                    info.z + source.dz() + 0.5), sound, 0.5f, 0.9f + random.nextFloat() * 0.2f);
             }
         }
     }
@@ -1058,34 +716,17 @@ public class StructureManager {
     // ─── Persistence ─────────────────────────────────────────────────────────
 
     /**
-     * Seeds the structures map with un-built placeholder entries for the 4 default
-     * structures. Called before loadData() so that if structures.json doesn't exist
-     * (fresh start or deleted file) the map is never empty, and initialiseStructures()
-     * will find !info.built entries and proceed to generate them.
+     * Seeds the structures map with un-built placeholder entries for every blueprint. Called
+     * before the saved data is read so that on a fresh start (or after structures.json was
+     * deleted) the map is never empty and the buildings get generated.
      *
-     * Placeholder coordinates are (0, 0, 0) — they are overwritten by the real build
-     * methods (which compute proper coordinates from spawn) before saving.
+     * <p>Placeholder coordinates are (0, 0, 0); the real ones are worked out from the world
+     * spawn when the building is built.</p>
      */
     private void initializeDefaultStructures() {
-        if (!structures.containsKey("council_chamber")) {
-            structures.put("council_chamber", new StructureInfo(
-                "council_chamber", "§2Council Chamber", 0, 0, 0,
-                "Seat of Green Party governance. 94 agenda items pending."));
-        }
-        if (!structures.containsKey("compost_plant")) {
-            structures.put("compost_plant", new StructureInfo(
-                "compost_plant", "§aCompost Processing Plant", 0, 0, 0,
-                "Industrial-scale composting facility. 17 active composters. The smell is intentional."));
-        }
-        if (!structures.containsKey("tree_farm")) {
-            structures.put("tree_farm", new StructureInfo(
-                "tree_farm", "§2Tree Farm", 0, 0, 0,
-                "Active reforestation greenhouse. 6 sapling varieties. 847 trees planned."));
-        }
-        if (!structures.containsKey("recycling_centre")) {
-            structures.put("recycling_centre", new StructureInfo(
-                "recycling_centre", "§bRecycling Centre", 0, 0, 0,
-                "4-zone sorting facility. Organic, recyclable, paper, and general waste. The council is very proud."));
+        for (StructureBlueprint blueprint : StructureBlueprints.all()) {
+            structures.putIfAbsent(blueprint.id(), new StructureInfo(blueprint.id(), blueprint.displayName(),
+                0, 0, 0, blueprint.description()));
         }
     }
 
@@ -1127,6 +768,9 @@ public class StructureManager {
         player.sendMessage("§2§l===== " + info.displayName + " §2§l=====");
         player.sendMessage("§7Location: " + info.locationString());
         player.sendMessage("§7Status: " + (info.built ? "§aBuilt ✓" : "§cPending construction"));
+        if (info.built && info.layoutVersion < LAYOUT_VERSION) {
+            player.sendMessage("§7Design: §eprevious version §8(/structure rebuild " + info.id + " for the new one)");
+        }
         player.sendMessage("§7Description: §f" + info.description);
         if (!info.assignedNpcs.isEmpty()) {
             player.sendMessage("§7Assigned NPCs: §a" + String.join("§7, §a", info.assignedNpcs));

@@ -24,8 +24,8 @@ public class NpcRoutineState {
     private int waitTicks;
 
     /**
-     * Whether this NPC is "locked" into its routine and should not be moved
-     * by NPCScheduleManager. Set true on routine start, false on completion.
+     * Whether this NPC is in a routine (driving or following). Set true on routine start,
+     * false on completion.
      */
     private boolean locked;
 
