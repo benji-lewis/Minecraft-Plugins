@@ -19,6 +19,7 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
+          cache-dependency-path: CreeperConsent/pom.xml
       - name: Run tests
         run: mvn -f CreeperConsent/pom.xml test
       - name: Set build version

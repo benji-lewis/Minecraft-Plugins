@@ -19,6 +19,7 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
+          cache-dependency-path: SpaceTravel/pom.xml
       - name: Run tests
         run: mvn -f SpaceTravel/pom.xml test
       - name: Set build version
