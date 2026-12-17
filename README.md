@@ -66,7 +66,8 @@ Builds need a Java 21 (or newer) JDK.
 Every plugin has its own workflow in `.github/workflows/`, triggered by changes to that plugin's folder. Each one:
 - Runs the unit tests and builds the JAR with a unique per-build version
 - Uploads the JAR as a build artifact
-- Deploys to production on pushes to `main` (pull requests build and test only; there is no testing server)
+- Deploys to production on pushes to `main` (pull requests build and test only; there is no testing server): old jars are removed and the new one is staged in `plugins/update/`, so it replaces the running plugin on the next server restart
+- Plugins merge new config options into existing configs on start (your values are kept; the previous file is saved as `<file>.bak`)
 
 ---
 

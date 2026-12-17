@@ -17,7 +17,7 @@ public class CreeperConsent extends JavaPlugin {
 
     @Override
     public void onEnable() {
-        saveDefaultConfig();
+        ResourceUpdater.update(this, "config.yml");
         FileConfiguration config = getConfig();
         freezeWhileWaiting = config.getBoolean("freeze-while-waiting", true);
         titleMessage = config.getString("messages.title", "A creeper has asked for permission to explode");

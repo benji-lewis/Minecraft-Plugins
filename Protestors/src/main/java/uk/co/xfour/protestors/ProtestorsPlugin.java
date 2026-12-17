@@ -22,7 +22,7 @@ public class ProtestorsPlugin extends JavaPlugin {
 
     @Override
     public void onEnable() {
-        saveDefaultConfig();
+        ResourceUpdater.update(this, "config.yml");
         startModule("modules.just-stop-oil.enabled", new JustStopOilModule(this));
         startModule("modules.peta-volunteers.enabled", new PetaVolunteersModule(this));
         startModule("modules.debt-collector.enabled", new DebtCollectorModule(this));

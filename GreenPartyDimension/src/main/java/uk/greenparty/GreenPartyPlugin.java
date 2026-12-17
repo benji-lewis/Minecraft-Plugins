@@ -1,5 +1,6 @@
 package uk.greenparty;
 
+import uk.greenparty.util.ResourceUpdater;
 import uk.greenparty.util.AtomicFileWriter;
 
 import com.google.gson.Gson;
@@ -109,7 +110,8 @@ public class GreenPartyPlugin extends JavaPlugin {
         getLogger().info("╚══════════════════════════════════════════════════════╝");
         getLogger().info(STARTUP_SLOGANS[sloganIndex]);
 
-        saveDefaultConfig();
+        ResourceUpdater.update(this, "config.yml");
+        ResourceUpdater.update(this, "routines.yml");
 
         // ─── Phase 1 managers ─────────────────────────────────────────────────
         this.achievementManager  = new AchievementManager(this);
